@@ -7,6 +7,9 @@ import sys
 from dataclasses import dataclass
 from typing import List, Set, Dict, Optional
 import time
+import os
+import json
+from pathlib import Path
 
 @dataclass
 class Note:
@@ -37,6 +40,81 @@ class LightingSettings:
     use_all_channels: bool = True
     channel: int = 0
     program: int = 0
+
+class ScrollBar:
+    """Вертикальная полоса прокрутки"""
+    def __init__(self, x, y, width, height):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.handle_rect = pygame.Rect(x, y, width, 50)
+        self.dragging = False
+        self.scroll_position = 0.0  # 0.0 - 1.0
+        self.handle_color = (100, 100, 120)
+        self.handle_hover_color = (120, 120, 140)
+        self.track_color = (50, 50, 60)
+        self.hovered = False
+    
+    def update_handle_size(self, content_height, visible_height):
+        """Обновить размер ручки на основе соотношения контента"""
+        if content_height <= visible_height:
+            self.handle_rect.height = self.rect.height
+        else:
+            ratio = visible_height / content_height
+            self.handle_rect.height = max(30, int(self.rect.height * ratio))
+    
+    def update_handle_position(self):
+        """Обновить позицию ручки на основе scroll_position"""
+        max_y = self.rect.height - self.handle_rect.height
+        self.handle_rect.y = self.rect.y + int(self.scroll_position * max_y)
+    
+    def handle_event(self, event, offset=(0, 0)):
+        """Обработка событий"""
+        adjusted_handle = self.handle_rect.move(offset[0], offset[1])
+        adjusted_track = self.rect.move(offset[0], offset[1])
+        
+        if event.type == pygame.MOUSEMOTION:
+            self.hovered = adjusted_handle.collidepoint(event.pos)
+            
+            if self.dragging:
+                rel_y = event.pos[1] - adjusted_track.y - offset[1]
+                max_scroll = self.rect.height - self.handle_rect.height
+                if max_scroll > 0:
+                    self.scroll_position = max(0.0, min(1.0, rel_y / max_scroll))
+                    self.update_handle_position()
+                return True
+        
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if adjusted_handle.collidepoint(event.pos):
+                self.dragging = True
+                return True
+            elif adjusted_track.collidepoint(event.pos):
+                # Клик по треку - прыжок к позиции
+                rel_y = event.pos[1] - adjusted_track.y - offset[1]
+                max_scroll = self.rect.height - self.handle_rect.height
+                if max_scroll > 0:
+                    self.scroll_position = max(0.0, min(1.0, rel_y / max_scroll))
+                    self.update_handle_position()
+                return True
+        
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if self.dragging:
+                self.dragging = False
+                return True
+        
+        return False
+    
+    def draw(self, surface, offset=(0, 0)):
+        """Отрисовка полосы прокрутки"""
+        adjusted_track = self.rect.move(offset[0], offset[1])
+        adjusted_handle = self.handle_rect.move(offset[0], offset[1])
+        
+        # Рисуем трек
+        pygame.draw.rect(surface, self.track_color, adjusted_track)
+        pygame.draw.rect(surface, (80, 80, 90), adjusted_track, 1)
+        
+        # Рисуем ручку
+        color = self.handle_hover_color if self.hovered or self.dragging else self.handle_color
+        pygame.draw.rect(surface, color, adjusted_handle)
+        pygame.draw.rect(surface, (150, 150, 170), adjusted_handle, 1)
 
 class Button:
     """Простая кнопка для меню"""
@@ -149,6 +227,255 @@ class NumberInput:
         
         return False
 
+class MIDIFileMenu:
+    """Меню выбора MIDI файлов"""
+    def __init__(self, screen, font, small_font, midi_folder="./midi"):
+        self.screen = screen
+        self.font = font
+        self.small_font = small_font
+        self.midi_folder = midi_folder
+        self.active = False
+        
+        self.menu_rect = None
+        self.content_rect = None
+        self.scroll_offset = 0
+        self.max_scroll = 0
+        
+        self.midi_files = []  # [(relative_path, full_path), ...]
+        self.file_buttons = []
+        
+        self.close_button = None
+        self.scrollbar = None
+        
+        self.selected_file = None
+        
+        self.scan_midi_files()
+        self.setup_ui()
+    
+    def scan_midi_files(self):
+        """Рекурсивное сканирование MIDI файлов"""
+        self.midi_files = []
+        
+        if not os.path.exists(self.midi_folder):
+            print(f"Папка {self.midi_folder} не найдена")
+            return
+        
+        for root, dirs, files in os.walk(self.midi_folder):
+            for file in files:
+                if file.lower().endswith(('.mid', '.midi')):
+                    full_path = os.path.join(root, file)
+                    rel_path = os.path.relpath(full_path, self.midi_folder)
+                    self.midi_files.append((rel_path, full_path))
+        
+        self.midi_files.sort(key=lambda x: x[0].lower())
+        print(f"Найдено {len(self.midi_files)} MIDI файлов")
+    
+    def setup_ui(self):
+        """Настройка UI элементов"""
+        width, height = self.screen.get_size()
+        menu_width = min(800, width - 100)
+        menu_height = min(700, height - 100)
+        menu_x = (width - menu_width) // 2
+        menu_y = (height - menu_height) // 2
+        
+        self.menu_rect = pygame.Rect(menu_x, menu_y, menu_width, menu_height)
+        
+        # Кнопка закрытия
+        self.close_button = Button(
+            menu_width - 170, menu_height - 60,
+            150, 40, "Close", self.font,
+            color=(150, 50, 50), hover_color=(200, 70, 70)
+        )
+        
+        # Область контента (с учётом скроллбара)
+        scrollbar_width = 20
+        self.content_rect = pygame.Rect(
+            10, 60, 
+            menu_width - 30 - scrollbar_width, 
+            menu_height - 130
+        )
+        
+        # Скроллбар
+        self.scrollbar = ScrollBar(
+            menu_width - 30,
+            60,
+            scrollbar_width,
+            menu_height - 130
+        )
+        
+        # Создаём кнопки для файлов
+        self.create_file_buttons()
+    
+    def create_file_buttons(self):
+        """Создание кнопок для файлов"""
+        self.file_buttons = []
+        y = 10
+        button_height = 35
+        
+        for rel_path, full_path in self.midi_files:
+            # Укорачиваем имя если слишком длинное
+            display_name = rel_path if len(rel_path) < 70 else "..." + rel_path[-67:]
+            
+            button = Button(
+                10, y, 
+                self.content_rect.width - 20, 
+                button_height,
+                display_name, 
+                self.small_font,
+                color=(60, 60, 80),
+                hover_color=(80, 80, 120)
+            )
+            self.file_buttons.append((button, full_path, rel_path))
+            y += button_height + 5
+        
+        # Вычисляем максимальный скролл
+        content_height = len(self.file_buttons) * (button_height + 5) + 20
+        self.max_scroll = max(0, content_height - self.content_rect.height)
+        
+        # Обновляем размер ручки скроллбара
+        if self.scrollbar:
+            self.scrollbar.update_handle_size(content_height, self.content_rect.height)
+            self.scrollbar.update_handle_position()
+    
+    def open(self):
+        """Открыть меню"""
+        self.active = True
+        self.selected_file = None
+        self.scan_midi_files()
+        self.setup_ui()
+    
+    def close(self):
+        """Закрыть меню"""
+        self.active = False
+    
+    def handle_event(self, event):
+        """Обработка событий меню"""
+        if not self.active:
+            return False
+        
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.close()
+            return True
+        
+        offset = (self.menu_rect.x, self.menu_rect.y)
+        
+        # Кнопка закрытия
+        if self.close_button.handle_event(event, offset=offset):
+            self.close()
+            return True
+        
+        # Скроллбар
+        if self.scrollbar.handle_event(event, offset=offset):
+            self.scroll_offset = int(self.scrollbar.scroll_position * self.max_scroll)
+            return True
+        
+        # Скролл колесом мыши
+        if event.type == pygame.MOUSEWHEEL:
+            if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
+                self.scroll_offset = max(0, min(self.max_scroll, 
+                                               self.scroll_offset - event.y * 30))
+                # Обновляем позицию скроллбара
+                if self.max_scroll > 0:
+                    self.scrollbar.scroll_position = self.scroll_offset / self.max_scroll
+                    self.scrollbar.update_handle_position()
+                return True
+        
+        # Кнопки файлов
+        content_offset = (
+            self.menu_rect.x + self.content_rect.x,
+            self.menu_rect.y + self.content_rect.y - self.scroll_offset
+        )
+        
+        for button, full_path, rel_path in self.file_buttons:
+            if button.handle_event(event, offset=content_offset):
+                self.selected_file = full_path
+                print(f"Выбран файл: {rel_path}")
+                self.close()
+                return True
+        
+        # Блокируем события
+        if event.type in [pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, 
+                         pygame.MOUSEMOTION, pygame.KEYDOWN]:
+            return True
+        
+        return False
+    
+    def draw(self):
+        """Отрисовка меню"""
+        if not self.active:
+            return
+        
+        # Затемнённый фон
+        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 200))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Фон меню
+        pygame.draw.rect(self.screen, (30, 30, 40), self.menu_rect)
+        pygame.draw.rect(self.screen, (100, 100, 120), self.menu_rect, 3)
+        
+        # Заголовок
+        title = self.font.render("Select MIDI File", True, (255, 255, 255))
+        title_rect = title.get_rect(centerx=self.menu_rect.centerx, 
+                                    y=self.menu_rect.y + 15)
+        self.screen.blit(title, title_rect)
+        
+        # Информация о количестве файлов
+        info_text = f"Found {len(self.midi_files)} MIDI files"
+        info_surface = self.small_font.render(info_text, True, (150, 150, 150))
+        info_rect = info_surface.get_rect(centerx=self.menu_rect.centerx, 
+                                         y=self.menu_rect.y + 40)
+        self.screen.blit(info_surface, info_rect)
+        
+        # Создаём surface для контента
+        content_height = len(self.file_buttons) * 40 + 20
+        content_surface = pygame.Surface((self.content_rect.width, content_height))
+        content_surface.fill((30, 30, 40))
+        
+        # Рисуем кнопки файлов
+        if self.midi_files:
+            for button, full_path, rel_path in self.file_buttons:
+                button.draw(content_surface)
+        else:
+            no_files = self.font.render("No MIDI files found in ./midi folder", 
+                                       True, (150, 150, 150))
+            no_files_rect = no_files.get_rect(
+                center=(self.content_rect.width // 2, self.content_rect.height // 2)
+            )
+            content_surface.blit(no_files, no_files_rect)
+        
+        # Отображаем видимую область контента
+        visible_area = pygame.Rect(
+            0, self.scroll_offset, 
+            self.content_rect.width, 
+            self.content_rect.height
+        )
+        
+        self.screen.blit(
+            content_surface, 
+            (self.menu_rect.x + self.content_rect.x, 
+             self.menu_rect.y + self.content_rect.y),
+            visible_area
+        )
+        
+        # Рисуем скроллбар
+        if self.max_scroll > 0:
+            self.scrollbar.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        
+        # Кнопка закрытия
+        self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        
+        # Подсказка
+        hint = self.small_font.render(
+            "Scroll with mouse wheel or scrollbar | ESC to cancel", 
+            True, (150, 150, 150)
+        )
+        hint_rect = hint.get_rect(
+            centerx=self.menu_rect.centerx,
+            bottom=self.menu_rect.bottom - 15
+        )
+        self.screen.blit(hint, hint_rect)
+
 class MIDIDeviceMenu:
     """Меню выбора MIDI устройств"""
     def __init__(self, screen, font, small_font):
@@ -180,6 +507,7 @@ class MIDIDeviceMenu:
         # Кнопки
         self.close_button = None
         self.apply_button = None
+        self.scrollbar = None
         
         self.result = None  # Результат выбора
         
@@ -188,17 +516,14 @@ class MIDIDeviceMenu:
     
     def scan_devices(self):
         """Сканирование доступных MIDI устройств"""
-        # Сканируем выходы
         temp_out = rtmidi.MidiOut()
         self.output_ports = temp_out.get_ports()
         temp_out.close_port() if hasattr(temp_out, 'close_port') else None
         
-        # Сканируем входы
         temp_in = rtmidi.MidiIn()
         self.input_ports = temp_in.get_ports()
         temp_in.close_port() if hasattr(temp_in, 'close_port') else None
         
-        # Для подсветки используем те же выходы
         self.lighting_ports = self.output_ports.copy()
     
     def setup_ui(self):
@@ -223,10 +548,20 @@ class MIDIDeviceMenu:
             color=(150, 50, 50), hover_color=(200, 70, 70)
         )
         
-        # Область контента
-        self.content_rect = pygame.Rect(0, 60, menu_width, menu_height - 130)
+        scrollbar_width = 20
+        self.content_rect = pygame.Rect(
+            10, 60, 
+            menu_width - 30 - scrollbar_width, 
+            menu_height - 130
+        )
         
-        # Создаём чекбоксы
+        self.scrollbar = ScrollBar(
+            menu_width - 30,
+            60,
+            scrollbar_width,
+            menu_height - 130
+        )
+        
         self.create_checkboxes()
     
     def create_checkboxes(self):
@@ -235,11 +570,10 @@ class MIDIDeviceMenu:
         checkbox_size = 20
         
         # Заголовок "MIDI Outputs"
-        y += 30
+        y += 40
         
         self.output_checkboxes = []
         for i, port in enumerate(self.output_ports):
-            # Укорачиваем имя если слишком длинное
             display_name = port if len(port) < 60 else port[:57] + "..."
             checkbox = Checkbox(20, y, checkbox_size, display_name, self.small_font,
                               checked=(i in self.selected_outputs))
@@ -247,7 +581,7 @@ class MIDIDeviceMenu:
             y += 35
         
         # Заголовок "MIDI Inputs"
-        y += 40
+        y += 50
         
         self.input_checkboxes = []
         for i, port in enumerate(self.input_ports):
@@ -258,7 +592,7 @@ class MIDIDeviceMenu:
             y += 35
         
         # Заголовок "Lighting Output"
-        y += 40
+        y += 50
         
         self.lighting_checkboxes = []
         for i, port in enumerate(self.lighting_ports):
@@ -271,6 +605,10 @@ class MIDIDeviceMenu:
         # Вычисляем максимальный скролл
         content_height = y + 20
         self.max_scroll = max(0, content_height - self.content_rect.height)
+        
+        if self.scrollbar:
+            self.scrollbar.update_handle_size(content_height, self.content_rect.height)
+            self.scrollbar.update_handle_position()
     
     def open(self):
         """Открыть меню"""
@@ -320,13 +658,6 @@ class MIDIDeviceMenu:
             self.close()
             return True
         
-        # Скролл
-        if event.type == pygame.MOUSEWHEEL:
-            if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
-                self.scroll_offset = max(0, min(self.max_scroll, 
-                                               self.scroll_offset - event.y * 30))
-                return True
-        
         offset = (self.menu_rect.x, self.menu_rect.y)
         
         # Кнопки
@@ -338,8 +669,20 @@ class MIDIDeviceMenu:
             self.close()
             return True
         
-        # Чекбоксы (с учётом скролла)
-        content_offset = (self.menu_rect.x, 
+        if self.scrollbar.handle_event(event, offset=offset):
+            self.scroll_offset = int(self.scrollbar.scroll_position * self.max_scroll)
+            return True
+        
+        if event.type == pygame.MOUSEWHEEL:
+            if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
+                self.scroll_offset = max(0, min(self.max_scroll, 
+                                               self.scroll_offset - event.y * 30))
+                if self.max_scroll > 0:
+                    self.scrollbar.scroll_position = self.scroll_offset / self.max_scroll
+                    self.scrollbar.update_handle_position()
+                return True
+        
+        content_offset = (self.menu_rect.x + self.content_rect.x, 
                          self.menu_rect.y + self.content_rect.y - self.scroll_offset)
         
         for i, checkbox in enumerate(self.output_checkboxes):
@@ -399,7 +742,7 @@ class MIDIDeviceMenu:
         
         # Создаём surface для контента
         content_height = (len(self.output_checkboxes) + len(self.input_checkboxes) + 
-                         len(self.lighting_checkboxes)) * 35 + 150
+                         len(self.lighting_checkboxes)) * 35 + 200
         content_surface = pygame.Surface((self.content_rect.width, content_height))
         content_surface.fill((30, 30, 40))
         
@@ -421,7 +764,7 @@ class MIDIDeviceMenu:
                 y += 35
         
         # MIDI Inputs
-        y += 20
+        y += 30
         section_title = self.small_font.render("MIDI Inputs (Keyboard):", True, (150, 255, 150))
         content_surface.blit(section_title, (20, y))
         y += 30
@@ -436,7 +779,7 @@ class MIDIDeviceMenu:
                 y += 35
         
         # Lighting Output
-        y += 10
+        y += 20
         section_title = self.small_font.render("Lighting Output (Optional):", True, (255, 255, 150))
         content_surface.blit(section_title, (20, y))
         y += 30
@@ -459,12 +802,13 @@ class MIDIDeviceMenu:
                          self.menu_rect.y + self.content_rect.y),
                         visible_area)
         
-        # Кнопки
+        if self.max_scroll > 0:
+            self.scrollbar.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        
         self.apply_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
         self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
         
-        # Подсказка
-        hint = self.small_font.render("Scroll with mouse wheel | ESC to cancel", 
+        hint = self.small_font.render("Scroll with mouse wheel or scrollbar | ESC to cancel", 
                                      True, (150, 150, 150))
         hint_rect = hint.get_rect(centerx=self.menu_rect.centerx,
                                  bottom=self.menu_rect.bottom - 10)
@@ -634,6 +978,7 @@ class ChannelMenu:
         self.close_button = None
         self.menu_rect = None
         self.content_rect = None
+        self.scrollbar = None
         
         self.setup_ui()
     
@@ -652,9 +997,17 @@ class ChannelMenu:
             100, 40, "Close", self.font
         )
         
+        scrollbar_width = 20
         self.content_rect = pygame.Rect(
-            0, 50,
-            menu_width, menu_height - 100
+            10, 50,
+            menu_width - 30 - scrollbar_width, menu_height - 100
+        )
+        
+        self.scrollbar = ScrollBar(
+            menu_width - 30,
+            50,
+            scrollbar_width,
+            menu_height - 100
         )
         
         self.checkboxes = {}
@@ -680,6 +1033,10 @@ class ChannelMenu:
         
         content_height = len(self.channels_data) * 35 + 50
         self.max_scroll = max(0, content_height - self.content_rect.height)
+        
+        if self.scrollbar:
+            self.scrollbar.update_handle_size(content_height, self.content_rect.height)
+            self.scrollbar.update_handle_position()
     
     def open(self):
         """Открыть меню"""
@@ -704,17 +1061,27 @@ class ChannelMenu:
             self.close()
             return True
         
+        offset = (self.menu_rect.x, self.menu_rect.y)
+        
+        if self.close_button.handle_event(event, offset=offset):
+            self.close()
+            return True
+        
+        if self.scrollbar.handle_event(event, offset=offset):
+            self.scroll_offset = int(self.scrollbar.scroll_position * self.max_scroll)
+            return True
+        
         if event.type == pygame.MOUSEWHEEL:
             if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
                 self.scroll_offset = max(0, min(self.max_scroll, 
                                                self.scroll_offset - event.y * 20))
+                if self.max_scroll > 0:
+                    self.scrollbar.scroll_position = self.scroll_offset / self.max_scroll
+                    self.scrollbar.update_handle_position()
                 return True
         
-        if self.close_button.handle_event(event, offset=(self.menu_rect.x, self.menu_rect.y)):
-            self.close()
-            return True
-        
-        content_offset = (self.menu_rect.x, self.menu_rect.y + self.content_rect.y - self.scroll_offset)
+        content_offset = (self.menu_rect.x + self.content_rect.x, 
+                         self.menu_rect.y + self.content_rect.y - self.scroll_offset)
         
         for channel, checkboxes in self.checkboxes.items():
             for checkbox_type, checkbox in checkboxes.items():
@@ -777,9 +1144,12 @@ class ChannelMenu:
                          self.menu_rect.y + self.content_rect.y),
                         visible_area)
         
+        if self.max_scroll > 0:
+            self.scrollbar.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        
         self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
         
-        hint = self.small_font.render("Scroll with mouse wheel | ESC to close", 
+        hint = self.small_font.render("Scroll with mouse wheel or scrollbar | ESC to close", 
                                      True, (150, 150, 150))
         hint_rect = hint.get_rect(centerx=self.menu_rect.centerx,
                                  y=self.menu_rect.bottom - 30)
@@ -838,6 +1208,77 @@ class ProgressBar:
         secs = int(seconds % 60)
         return f"{minutes:02d}:{secs:02d}"
 
+class SettingsManager:
+    """Менеджер для сохранения и загрузки настроек"""
+    def __init__(self, settings_file="settings.json"):
+        self.settings_file = settings_file
+    
+    def save_device_settings(self, output_ports, input_ports, lighting_ports, 
+                            selected_outputs, selected_inputs, selected_lighting):
+        """Сохранить настройки MIDI устройств"""
+        settings = {
+            'output_ports': output_ports,
+            'input_ports': input_ports,
+            'lighting_ports': lighting_ports,
+            'selected_outputs': list(selected_outputs),
+            'selected_inputs': list(selected_inputs),
+            'selected_lighting': selected_lighting
+        }
+        
+        try:
+            with open(self.settings_file, 'w', encoding='utf-8') as f:
+                json.dump(settings, f, indent=2)
+            print(f"Настройки сохранены в {self.settings_file}")
+        except Exception as e:
+            print(f"!Ошибка сохранения настроек: {e}")
+    
+    def load_device_settings(self):
+        """Загрузить настройки MIDI устройств"""
+        if not os.path.exists(self.settings_file):
+            return None
+        
+        try:
+            with open(self.settings_file, 'r', encoding='utf-8') as f:
+                settings = json.load(f)
+            print(f"Настройки загружены из {self.settings_file}")
+            return settings
+        except Exception as e:
+            print(f"!Ошибка загрузки настроек: {e}")
+            return None
+    
+    def validate_device_settings(self, settings, current_output_ports, 
+                                 current_input_ports, current_lighting_ports):
+        """Проверить, актуальны ли сохранённые настройки"""
+        if not settings:
+            return False
+        
+        saved_outputs = settings.get('output_ports', [])
+        saved_inputs = settings.get('input_ports', [])
+        saved_lighting = settings.get('lighting_ports', [])
+        
+        if (saved_outputs != current_output_ports or 
+            saved_inputs != current_input_ports or 
+            saved_lighting != current_lighting_ports):
+            print("Список MIDI устройств изменился")
+            return False
+        
+        selected_outputs = settings.get('selected_outputs', [])
+        selected_inputs = settings.get('selected_inputs', [])
+        selected_lighting = settings.get('selected_lighting', -1)
+        
+        for idx in selected_outputs:
+            if idx >= len(current_output_ports):
+                return False
+        
+        for idx in selected_inputs:
+            if idx >= len(current_input_ports):
+                return False
+        
+        if selected_lighting >= len(current_lighting_ports):
+            return False
+        
+        return True
+
 class SynthesiaClone:
     def __init__(self, width=1280, height=720):
         pygame.init()
@@ -883,6 +1324,8 @@ class SynthesiaClone:
         self.lookbehind_time = 2.0
         
         self.note_gap = 0.02
+        # Радиус скругления углов нот
+        self.note_border_radius = 3
         
         self.midi_out_ports: List[rtmidi.MidiOut] = []
         self.midi_in_ports: List[rtmidi.MidiIn] = []
@@ -921,19 +1364,48 @@ class SynthesiaClone:
         
         self.channel_menu = None
         self.lighting_menu = None
-        self.device_menu = None  # Новое меню
+        self.device_menu = None
+        self.file_menu = None
         
-        # Сначала показываем меню выбора устройств
-        self.show_device_menu()
+        self.settings_manager = SettingsManager()
+        
+        self.init_midi_with_settings()
         
         self.calculate_keyboard_layout()
+    
+    def init_midi_with_settings(self):
+        """Инициализация MIDI с учётом сохранённых настроек"""
+        saved_settings = self.settings_manager.load_device_settings()
+        
+        temp_out = rtmidi.MidiOut()
+        current_output_ports = temp_out.get_ports()
+        temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+        
+        temp_in = rtmidi.MidiIn()
+        current_input_ports = temp_in.get_ports()
+        temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+        
+        current_lighting_ports = current_output_ports.copy()
+        
+        if saved_settings and self.settings_manager.validate_device_settings(
+            saved_settings, current_output_ports, current_input_ports, current_lighting_ports
+        ):
+            print("Используются сохранённые настройки MIDI устройств")
+            selection = {
+                'outputs': saved_settings.get('selected_outputs', []),
+                'inputs': saved_settings.get('selected_inputs', []),
+                'lighting': saved_settings.get('selected_lighting', -1)
+            }
+            self.init_midi_from_selection(selection)
+        else:
+            print("Требуется настройка MIDI устройств")
+            self.show_device_menu()
     
     def show_device_menu(self):
         """Показать меню выбора MIDI устройств"""
         self.device_menu = MIDIDeviceMenu(self.screen, self.font, self.small_font)
         self.device_menu.open()
         
-        # Ждём выбора устройств
         clock = pygame.time.Clock()
         while self.device_menu.active:
             clock.tick(60)
@@ -949,16 +1421,31 @@ class SynthesiaClone:
             self.device_menu.draw()
             pygame.display.flip()
         
-        # Применяем выбор
         if self.device_menu.result:
             self.init_midi_from_selection(self.device_menu.result)
+            
+            temp_out = rtmidi.MidiOut()
+            output_ports = temp_out.get_ports()
+            temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+            
+            temp_in = rtmidi.MidiIn()
+            input_ports = temp_in.get_ports()
+            temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+            
+            lighting_ports = output_ports.copy()
+            
+            self.settings_manager.save_device_settings(
+                output_ports, input_ports, lighting_ports,
+                set(self.device_menu.result['outputs']),
+                set(self.device_menu.result['inputs']),
+                self.device_menu.result['lighting']
+            )
         else:
             print("MIDI устройства не выбраны")
     
     def init_midi_from_selection(self, selection: dict):
         """Инициализация MIDI из выбора пользователя"""
         try:
-            # Инициализация выходов
             for idx in selection['outputs']:
                 midi_out = rtmidi.MidiOut()
                 ports = midi_out.get_ports()
@@ -967,7 +1454,6 @@ class SynthesiaClone:
                     self.midi_out_ports.append(midi_out)
                     print(f"Открыт MIDI выход: {ports[idx]}")
             
-            # Инициализация входов
             for idx in selection['inputs']:
                 midi_in = rtmidi.MidiIn()
                 ports = midi_in.get_ports()
@@ -978,7 +1464,6 @@ class SynthesiaClone:
                     self.midi_in_ports.append(midi_in)
                     print(f"Открыт MIDI вход: {ports[idx]}")
             
-            # Инициализация подсветки
             lighting_idx = selection['lighting']
             if lighting_idx >= 0:
                 self.midi_lighting_port = rtmidi.MidiOut()
@@ -1144,6 +1629,8 @@ class SynthesiaClone:
             self.lighting_menu.setup_ui()
         if self.device_menu:
             self.device_menu.setup_ui()
+        if self.file_menu:
+            self.file_menu.setup_ui()
     
     def toggle_fullscreen(self):
         self.fullscreen = not self.fullscreen
@@ -1168,6 +1655,9 @@ class SynthesiaClone:
         if self.device_menu:
             self.device_menu.screen = self.screen
             self.device_menu.setup_ui()
+        if self.file_menu:
+            self.file_menu.screen = self.screen
+            self.file_menu.setup_ui()
     
     def add_note_gaps(self):
         """Добавить зазоры между последовательными нотами одного pitch"""
@@ -1192,12 +1682,23 @@ class SynthesiaClone:
     
     def load_midi(self, filename: str):
         try:
+            # ИСПРАВЛЕНИЕ: Останавливаем воспроизведение и сбрасываем состояние
             print(f"\nЗагрузка MIDI файла: {filename}")
-            self.midi_file = MidiFile(filename)
+            
+            # Останавливаем текущее воспроизведение
+            if self.playing:
+                self.stop()
+            
+            # Очищаем старые данные
             self.notes = []
+            self.active_notes.clear()
+            self.waiting_notes.clear()
             self.current_time = 0.0
             self.note_index = 0
             self.channel_settings = {}
+            
+            # Загружаем новый файл
+            self.midi_file = MidiFile(filename)
             
             tempo = 500000
             ticks_per_beat = self.midi_file.ticks_per_beat
@@ -1250,6 +1751,9 @@ class SynthesiaClone:
             print(f"Загружено {len(self.notes)} нот")
             print(f"Длительность: {self.total_time:.2f} секунд")
             print(f"Используемые каналы: {sorted(channels_used)}")
+            
+            # Отправляем program change для всех каналов
+            self.setup_channel_programs()
             
             self.channel_menu = ChannelMenu(self.screen, self.font, self.small_font, 
                                            self.channel_settings, self.channel_colors)
@@ -1596,9 +2100,12 @@ class SynthesiaClone:
         
         color = self.get_note_color(note)
         
-        pygame.draw.rect(self.screen, color, (x + 2, note_y, width - 4, note_visual_height))
+        #Скругляем ноты с помощью border_radius
+        note_rect = pygame.Rect(x + 2, note_y, width - 4, note_visual_height)
+        pygame.draw.rect(self.screen, color, note_rect, border_radius=self.note_border_radius)
+        
         border_color = (0, 0, 0) if not note.played else (60, 60, 60)
-        pygame.draw.rect(self.screen, border_color, (x + 2, note_y, width - 4, note_visual_height), 1)
+        pygame.draw.rect(self.screen, border_color, note_rect, 1, border_radius=self.note_border_radius)
     
     def draw_ui(self):
         ui_y = self.progress_bar_height + 2 * self.progress_bar_margin + 10
@@ -1640,7 +2147,8 @@ class SynthesiaClone:
             "+/-: Speed",
             "M: Channels",
             "L: Lighting",
-            "D: Devices",  # Новая клавиша
+            "D: Devices",
+            "O: Open File",
             "F: Fullscreen"
         ]
         
@@ -1668,6 +2176,8 @@ class SynthesiaClone:
         
         self.draw_ui()
         
+        if self.file_menu:
+            self.file_menu.draw()
         if self.device_menu:
             self.device_menu.draw()
         if self.channel_menu:
@@ -1697,10 +2207,13 @@ class SynthesiaClone:
                     self.resize_window(event.w, event.h)
                     continue
                 
-                # Приоритет меню устройств
+                if self.file_menu and self.file_menu.handle_event(event):
+                    if not self.file_menu.active and self.file_menu.selected_file:
+                        self.load_midi(self.file_menu.selected_file)
+                    continue
+                
                 if self.device_menu and self.device_menu.handle_event(event):
                     if not self.device_menu.active and self.device_menu.result:
-                        # Закрываем старые устройства
                         for midi_out in self.midi_out_ports:
                             midi_out.close_port()
                         for midi_in in self.midi_in_ports:
@@ -1712,8 +2225,24 @@ class SynthesiaClone:
                         self.midi_in_ports = []
                         self.midi_lighting_port = None
                         
-                        # Открываем новые
                         self.init_midi_from_selection(self.device_menu.result)
+                        
+                        temp_out = rtmidi.MidiOut()
+                        output_ports = temp_out.get_ports()
+                        temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+                        
+                        temp_in = rtmidi.MidiIn()
+                        input_ports = temp_in.get_ports()
+                        temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+                        
+                        lighting_ports = output_ports.copy()
+                        
+                        self.settings_manager.save_device_settings(
+                            output_ports, input_ports, lighting_ports,
+                            set(self.device_menu.result['outputs']),
+                            set(self.device_menu.result['inputs']),
+                            self.device_menu.result['lighting']
+                        )
                     continue
                 
                 if self.lighting_menu and self.lighting_menu.handle_event(event):
@@ -1762,9 +2291,14 @@ class SynthesiaClone:
                         if self.lighting_menu:
                             self.lighting_menu.open()
                     
-                    elif event.key == pygame.K_d:  # Новая клавиша для меню устройств
+                    elif event.key == pygame.K_d:
                         if self.device_menu:
                             self.device_menu.open()
+                    
+                    elif event.key == pygame.K_o:
+                        if not self.file_menu:
+                            self.file_menu = MIDIFileMenu(self.screen, self.font, self.small_font)
+                        self.file_menu.open()
                     
                     elif event.key == pygame.K_LEFT:
                         self.seek_to_time(self.current_time - 10)
@@ -1785,6 +2319,8 @@ class SynthesiaClone:
                     elif event.key == pygame.K_ESCAPE:
                         if self.fullscreen:
                             self.toggle_fullscreen()
+                        elif self.file_menu and self.file_menu.active:
+                            self.file_menu.close()
                         elif self.device_menu and self.device_menu.active:
                             self.device_menu.close()
                         elif self.lighting_menu and self.lighting_menu.active:
@@ -1832,10 +2368,7 @@ def main():
     if len(sys.argv) > 1:
         app.load_midi(sys.argv[1])
     else:
-        print("\nИспользование: python synthesia_clone.py <midi_file.mid>")
-        midi_file = input("Введите путь к MIDI файлу (или Enter для пропуска): ").strip()
-        if midi_file:
-            app.load_midi(midi_file)
+        print("\nНажмите 'O' для открытия MIDI файла")
     
     app.run()
 
