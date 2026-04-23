@@ -32,6 +32,7 @@ class ChannelSettings:
     playback: bool = True
     learning: bool = False
     program: int = 0
+    color: tuple = (100, 255, 100)
 
 @dataclass
 class LightingSettings:
@@ -41,13 +42,113 @@ class LightingSettings:
     channel: int = 0
     program: int = 0
 
+class ColorPicker:
+    """Простой выбор цвета из палитры"""
+    def __init__(self, x, y, size=30):
+        self.rect = pygame.Rect(x, y, size, size)
+        self.size = size
+        self.active = False
+        self.current_color = (100, 255, 100)
+        
+        self.palette = [
+            (255, 100, 100), (255, 150, 100), (255, 200, 100), (255, 255, 100),
+            (200, 255, 100), (100, 255, 100), (100, 255, 200), (100, 255, 255),
+            (100, 200, 255), (100, 100, 255), (150, 100, 255), (200, 100, 255),
+            (255, 100, 255), (255, 100, 200), (255, 255, 255), (150, 150, 150),
+        ]
+        
+        self.palette_rect = None
+        self.palette_buttons = []
+    
+    def open_palette(self, offset=(0, 0)):
+        """Открыть палитру цветов"""
+        self.active = True
+        
+        cols = 4
+        rows = 4
+        button_size = 25
+        padding = 5
+        
+        palette_width = cols * (button_size + padding) + padding
+        palette_height = rows * (button_size + padding) + padding
+        
+        palette_x = self.rect.right + 10
+        palette_y = self.rect.y
+        
+        self.palette_rect = pygame.Rect(palette_x, palette_y, palette_width, palette_height)
+        
+        self.palette_buttons = []
+        for i, color in enumerate(self.palette):
+            col = i % cols
+            row = i // cols
+            
+            btn_x = palette_x + padding + col * (button_size + padding)
+            btn_y = palette_y + padding + row * (button_size + padding)
+            
+            self.palette_buttons.append({
+                'rect': pygame.Rect(btn_x, btn_y, button_size, button_size),
+                'color': color
+            })
+    
+    def close_palette(self):
+        """Закрыть палитру"""
+        self.active = False
+        self.palette_rect = None
+        self.palette_buttons = []
+    
+    def handle_event(self, event, offset=(0, 0)):
+        """Обработка событий"""
+        adjusted_rect = self.rect.move(offset[0], offset[1])
+        
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if adjusted_rect.collidepoint(event.pos):
+                if not self.active:
+                    self.open_palette(offset)
+                else:
+                    self.close_palette()
+                return True
+            
+            if self.active and self.palette_rect:
+                adjusted_palette = self.palette_rect.move(offset[0], offset[1])
+                
+                if adjusted_palette.collidepoint(event.pos):
+                    for btn in self.palette_buttons:
+                        adjusted_btn = btn['rect'].move(offset[0], offset[1])
+                        if adjusted_btn.collidepoint(event.pos):
+                            self.current_color = btn['color']
+                            self.close_palette()
+                            return True
+                else:
+                    self.close_palette()
+                    return True
+        
+        return False
+    
+    def draw(self, surface, offset=(0, 0)):
+        """Отрисовка выбора цвета"""
+        adjusted_rect = self.rect.move(offset[0], offset[1])
+        
+        pygame.draw.rect(surface, self.current_color, adjusted_rect)
+        pygame.draw.rect(surface, (255, 255, 255), adjusted_rect, 2)
+        
+        if self.active and self.palette_rect:
+            adjusted_palette = self.palette_rect.move(offset[0], offset[1])
+            
+            pygame.draw.rect(surface, (40, 40, 50), adjusted_palette)
+            pygame.draw.rect(surface, (200, 200, 200), adjusted_palette, 2)
+            
+            for btn in self.palette_buttons:
+                adjusted_btn = btn['rect'].move(offset[0], offset[1])
+                pygame.draw.rect(surface, btn['color'], adjusted_btn)
+                pygame.draw.rect(surface, (255, 255, 255), adjusted_btn, 1)
+
 class ScrollBar:
     """Вертикальная полоса прокрутки"""
     def __init__(self, x, y, width, height):
         self.rect = pygame.Rect(x, y, width, height)
         self.handle_rect = pygame.Rect(x, y, width, 50)
         self.dragging = False
-        self.scroll_position = 0.0  # 0.0 - 1.0
+        self.scroll_position = 0.0
         self.handle_color = (100, 100, 120)
         self.handle_hover_color = (120, 120, 140)
         self.track_color = (50, 50, 60)
@@ -478,7 +579,8 @@ class MIDIFileMenu:
 
 class MIDIDeviceMenu:
     """Меню выбора MIDI устройств"""
-    def __init__(self, screen, font, small_font):
+    def __init__(self, screen, font, small_font, preselected_outputs=None, 
+                 preselected_inputs=None, preselected_lighting=None):
         self.screen = screen
         self.font = font
         self.small_font = small_font
@@ -494,10 +596,10 @@ class MIDIDeviceMenu:
         self.input_ports = []
         self.lighting_ports = []
         
-        # Выбранные устройства
-        self.selected_outputs = set()
-        self.selected_inputs = set()
-        self.selected_lighting = -1
+        # Используем предвыбранные устройства если они есть
+        self.selected_outputs = set(preselected_outputs) if preselected_outputs else set()
+        self.selected_inputs = set(preselected_inputs) if preselected_inputs else set()
+        self.selected_lighting = preselected_lighting if preselected_lighting is not None else -1
         
         # Чекбоксы
         self.output_checkboxes = []
@@ -752,7 +854,7 @@ class MIDIDeviceMenu:
         # MIDI Outputs
         section_title = self.small_font.render("MIDI Outputs (Playback):", True, (150, 200, 255))
         content_surface.blit(section_title, (20, y))
-        y += 30
+        y += 40
         
         if not self.output_ports:
             no_devices = self.small_font.render("No output devices found", True, (150, 150, 150))
@@ -767,7 +869,7 @@ class MIDIDeviceMenu:
         y += 30
         section_title = self.small_font.render("MIDI Inputs (Keyboard):", True, (150, 255, 150))
         content_surface.blit(section_title, (20, y))
-        y += 30
+        y += 40
         
         if not self.input_ports:
             no_devices = self.small_font.render("No input devices found", True, (150, 150, 150))
@@ -779,10 +881,10 @@ class MIDIDeviceMenu:
                 y += 35
         
         # Lighting Output
-        y += 20
+        y += 10
         section_title = self.small_font.render("Lighting Output (Optional):", True, (255, 255, 150))
         content_surface.blit(section_title, (20, y))
-        y += 30
+        y += 40
         
         if not self.lighting_ports:
             no_devices = self.small_font.render("No lighting devices found", True, (150, 150, 150))
@@ -962,19 +1064,18 @@ class LightingMenu:
 
 class ChannelMenu:
     """Меню настроек каналов"""
-    def __init__(self, screen, font, small_font, channels_data: Dict[int, ChannelSettings], 
-                 channel_colors: List[tuple]):
+    def __init__(self, screen, font, small_font, channels_data: Dict[int, ChannelSettings]):
         self.screen = screen
         self.font = font
         self.small_font = small_font
         self.channels_data = channels_data
-        self.channel_colors = channel_colors
         self.active = False
         
         self.scroll_offset = 0
         self.max_scroll = 0
         
         self.checkboxes = {}
+        self.color_pickers = {}
         self.close_button = None
         self.menu_rect = None
         self.content_rect = None
@@ -985,7 +1086,7 @@ class ChannelMenu:
     def setup_ui(self):
         """Настройка UI элементов"""
         width, height = self.screen.get_size()
-        menu_width = min(800, width - 100)
+        menu_width = min(850, width - 100)
         menu_height = min(600, height - 100)
         menu_x = (width - menu_width) // 2
         menu_y = (height - menu_height) // 2
@@ -1011,6 +1112,7 @@ class ChannelMenu:
         )
         
         self.checkboxes = {}
+        self.color_pickers = {}
         y = 10
         checkbox_size = 20
         
@@ -1027,8 +1129,12 @@ class ChannelMenu:
                 'learning': Checkbox(370, y, checkbox_size,
                                     "Learn", self.small_font,
                                     settings.learning),
-                'color_rect': pygame.Rect(150, y, 50, checkbox_size)
             }
+            
+            color_picker = ColorPicker(520, y, 25)
+            color_picker.current_color = settings.color
+            self.color_pickers[channel] = color_picker
+            
             y += 35
         
         content_height = len(self.channels_data) * 35 + 50
@@ -1051,6 +1157,7 @@ class ChannelMenu:
             settings.visible = checkboxes['visible'].checked
             settings.playback = checkboxes['playback'].checked
             settings.learning = checkboxes['learning'].checked
+            settings.color = self.color_pickers[channel].current_color
     
     def handle_event(self, event):
         """Обработка событий меню"""
@@ -1073,21 +1180,24 @@ class ChannelMenu:
         
         if event.type == pygame.MOUSEWHEEL:
             if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
-                self.scroll_offset = max(0, min(self.max_scroll, 
-                                               self.scroll_offset - event.y * 20))
-                if self.max_scroll > 0:
-                    self.scrollbar.scroll_position = self.scroll_offset / self.max_scroll
-                    self.scrollbar.update_handle_position()
+                palette_open = any(picker.active for picker in self.color_pickers.values())
+                if not palette_open:
+                    self.scroll_offset = max(0, min(self.max_scroll, 
+                                                   self.scroll_offset - event.y * 20))
+                    if self.max_scroll > 0:
+                        self.scrollbar.scroll_position = self.scroll_offset / self.max_scroll
+                        self.scrollbar.update_handle_position()
                 return True
         
         content_offset = (self.menu_rect.x + self.content_rect.x, 
                          self.menu_rect.y + self.content_rect.y - self.scroll_offset)
         
+        for channel, picker in self.color_pickers.items():
+            if picker.handle_event(event, offset=content_offset):
+                return True
+        
         for channel, checkboxes in self.checkboxes.items():
             for checkbox_type, checkbox in checkboxes.items():
-                if checkbox_type == 'color_rect':
-                    continue
-                    
                 if checkbox.handle_event(event, offset=content_offset):
                     if checkbox_type == 'learning' and checkbox.checked:
                         for other_ch, other_boxes in self.checkboxes.items():
@@ -1126,14 +1236,7 @@ class ChannelMenu:
             checkboxes = self.checkboxes[channel]
             
             for cb_type, checkbox in checkboxes.items():
-                if cb_type == 'color_rect':
-                    continue
                 checkbox.draw(content_surface)
-            
-            color_rect = checkboxes['color_rect']
-            channel_color = self.channel_colors[channel % len(self.channel_colors)]
-            pygame.draw.rect(content_surface, channel_color, color_rect)
-            pygame.draw.rect(content_surface, (255, 255, 255), color_rect, 1)
         
         visible_area = pygame.Rect(0, self.scroll_offset, 
                                    self.content_rect.width, 
@@ -1144,12 +1247,18 @@ class ChannelMenu:
                          self.menu_rect.y + self.content_rect.y),
                         visible_area)
         
+        content_offset = (self.menu_rect.x + self.content_rect.x, 
+                         self.menu_rect.y + self.content_rect.y - self.scroll_offset)
+        
+        for channel, picker in self.color_pickers.items():
+            picker.draw(self.screen, offset=content_offset)
+        
         if self.max_scroll > 0:
             self.scrollbar.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
         
         self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
         
-        hint = self.small_font.render("Scroll with mouse wheel or scrollbar | ESC to close", 
+        hint = self.small_font.render("Click color box to change | Scroll with mouse wheel | ESC to close", 
                                      True, (150, 150, 150))
         hint_rect = hint.get_rect(centerx=self.menu_rect.centerx,
                                  y=self.menu_rect.bottom - 30)
@@ -1215,19 +1324,26 @@ class SettingsManager:
     
     def save_device_settings(self, output_ports, input_ports, lighting_ports, 
                             selected_outputs, selected_inputs, selected_lighting):
-        """Сохранить настройки MIDI устройств"""
+        """Сохранить настройки MIDI устройств с их именами"""
+        # Сохраняем не индексы, а имена устройств и их индексы
         settings = {
-            'output_ports': output_ports,
-            'input_ports': input_ports,
-            'lighting_ports': lighting_ports,
-            'selected_outputs': list(selected_outputs),
-            'selected_inputs': list(selected_inputs),
-            'selected_lighting': selected_lighting
+            'selected_output_devices': [
+                {'index': idx, 'name': output_ports[idx]} 
+                for idx in selected_outputs if idx < len(output_ports)
+            ],
+            'selected_input_devices': [
+                {'index': idx, 'name': input_ports[idx]} 
+                for idx in selected_inputs if idx < len(input_ports)
+            ],
+            'selected_lighting_device': {
+                'index': selected_lighting,
+                'name': lighting_ports[selected_lighting] if 0 <= selected_lighting < len(lighting_ports) else None
+            } if selected_lighting >= 0 else None
         }
         
         try:
             with open(self.settings_file, 'w', encoding='utf-8') as f:
-                json.dump(settings, f, indent=2)
+                json.dump(settings, f, indent=2, ensure_ascii=False)
             print(f"Настройки сохранены в {self.settings_file}")
         except Exception as e:
             print(f"!Ошибка сохранения настроек: {e}")
@@ -1246,39 +1362,105 @@ class SettingsManager:
             print(f"!Ошибка загрузки настроек: {e}")
             return None
     
-    def validate_device_settings(self, settings, current_output_ports, 
-                                 current_input_ports, current_lighting_ports):
-        """Проверить, актуальны ли сохранённые настройки"""
+    def validate_and_map_devices(self, settings, current_output_ports, 
+                                  current_input_ports, current_lighting_ports):
+        """
+        Проверяет наличие сохранённых устройств и возвращает их новые индексы.
+        Возвращает словарь с новыми индексами или None если что-то не найдено.
+        """
         if not settings:
-            return False
+            return None
         
-        saved_outputs = settings.get('output_ports', [])
-        saved_inputs = settings.get('input_ports', [])
-        saved_lighting = settings.get('lighting_ports', [])
+        result = {
+            'outputs': [],
+            'inputs': [],
+            'lighting': -1
+        }
         
-        if (saved_outputs != current_output_ports or 
-            saved_inputs != current_input_ports or 
-            saved_lighting != current_lighting_ports):
-            print("Список MIDI устройств изменился")
-            return False
+        # Проверяем output устройства
+        saved_outputs = settings.get('selected_output_devices', [])
+        for device_info in saved_outputs:
+            device_name = device_info.get('name')
+            if not device_name:
+                continue
+            
+            # Ищем устройство по имени в текущем списке
+            found = False
+            for idx, port_name in enumerate(current_output_ports):
+                if port_name == device_name:
+                    result['outputs'].append(idx)
+                    found = True
+                    print(f"Найдено MIDI output устройство: {device_name}")
+                    break
+            
+            if not found:
+                print(f"! MIDI output устройство не найдено: {device_name}")
+                return None
         
-        selected_outputs = settings.get('selected_outputs', [])
-        selected_inputs = settings.get('selected_inputs', [])
-        selected_lighting = settings.get('selected_lighting', -1)
+        # Проверяем input устройства
+        saved_inputs = settings.get('selected_input_devices', [])
+        for device_info in saved_inputs:
+            device_name = device_info.get('name')
+            if not device_name:
+                continue
+            
+            found = False
+            for idx, port_name in enumerate(current_input_ports):
+                if port_name == device_name:
+                    result['inputs'].append(idx)
+                    found = True
+                    print(f"Найдено MIDI input устройство: {device_name}")
+                    break
+            
+            if not found:
+                print(f"! MIDI input устройство не найдено: {device_name}")
+                return None
         
-        for idx in selected_outputs:
-            if idx >= len(current_output_ports):
-                return False
+        # Проверяем lighting устройство
+        saved_lighting = settings.get('selected_lighting_device')
+        if saved_lighting:
+            device_name = saved_lighting.get('name')
+            if device_name:
+                found = False
+                for idx, port_name in enumerate(current_lighting_ports):
+                    if port_name == device_name:
+                        result['lighting'] = idx
+                        found = True
+                        print(f"Найдено MIDI lighting устройство: {device_name}")
+                        break
+                
+                if not found:
+                    print(f"! MIDI lighting устройство не найдено: {device_name}")
+                    # Lighting необязательно, поэтому не возвращаем None
+                    result['lighting'] = -1
         
-        for idx in selected_inputs:
-            if idx >= len(current_input_ports):
-                return False
+        return result
+    
+    def save_channel_colors(self, channel_colors: Dict[int, tuple]):
+        """Сохранить цвета каналов"""
+        colors_data = {str(ch): list(color) for ch, color in channel_colors.items()}
         
-        if selected_lighting >= len(current_lighting_ports):
-            return False
+        try:
+            with open("channel_colors.json", 'w', encoding='utf-8') as f:
+                json.dump(colors_data, f, indent=2)
+            print(f"Цвета каналов сохранены")
+        except Exception as e:
+            print(f"!Ошибка сохранения цветов: {e}")
+    
+    def load_channel_colors(self) -> Optional[Dict[int, tuple]]:
+        """Загрузить цвета каналов"""
+        if not os.path.exists("channel_colors.json"):
+            return None
         
-        return True
-
+        try:
+            with open("channel_colors.json", 'r', encoding='utf-8') as f:
+                colors_data = json.load(f)
+            
+            return {int(ch): tuple(color) for ch, color in colors_data.items()}
+        except Exception as e:
+            print(f"!Ошибка загрузки цветов: {e}")
+            return None
+            
 class SynthesiaClone:
     def __init__(self, width=1280, height=720):
         pygame.init()
@@ -1317,6 +1499,9 @@ class SynthesiaClone:
         self.learning_mode = False
         self.learning_channels: Set[int] = set()
         
+        # НОВОЕ 1: Отступ перед началом воспроизведения
+        self.playback_offset = 3.0  # 3 секунды
+        
         self.play_line_offset = 10
         self.play_line_y = 0
         
@@ -1333,13 +1518,6 @@ class SynthesiaClone:
         self.pressed_keys: Set[int] = set()
         
         self.note_index = 0
-        
-        self.channel_colors = [
-            (100, 255, 100), (100, 200, 255), (255, 200, 100), (255, 100, 255),
-            (255, 255, 100), (150, 255, 150), (150, 150, 255), (255, 150, 150),
-            (200, 100, 255), (100, 255, 200), (255, 150, 100), (200, 255, 100),
-            (100, 150, 255), (255, 100, 150), (150, 255, 255), (255, 200, 200),
-        ]
         
         self.colors = {
             'background': (20, 20, 30),
@@ -1374,9 +1552,43 @@ class SynthesiaClone:
         self.calculate_keyboard_layout()
     
     def init_midi_with_settings(self):
-        """Инициализация MIDI с учётом сохранённых настроек"""
-        saved_settings = self.settings_manager.load_device_settings()
-        
+      """Инициализация MIDI с учётом сохранённых настроек"""
+      saved_settings = self.settings_manager.load_device_settings()
+      
+      # Получаем текущие устройства
+      temp_out = rtmidi.MidiOut()
+      current_output_ports = temp_out.get_ports()
+      temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+      
+      temp_in = rtmidi.MidiIn()
+      current_input_ports = temp_in.get_ports()
+      temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+      
+      current_lighting_ports = current_output_ports.copy()
+      
+      # Проверяем наличие сохранённых устройств по именам
+      device_mapping = self.settings_manager.validate_and_map_devices(
+        saved_settings, current_output_ports, current_input_ports, current_lighting_ports
+      )
+      
+      if device_mapping:
+        print("Все сохранённые MIDI устройства найдены")
+        self.init_midi_from_selection(device_mapping)
+      else:
+        print("Требуется настройка MIDI устройств")
+        self.show_device_menu()    
+
+    def show_device_menu(self):
+      """Показать меню выбора MIDI устройств"""
+      # Пытаемся загрузить сохранённые настройки для предзаполнения
+      saved_settings = self.settings_manager.load_device_settings()
+      
+      preselected_outputs = []
+      preselected_inputs = []
+      preselected_lighting = -1
+      
+      if saved_settings:
+        # Получаем текущие устройства
         temp_out = rtmidi.MidiOut()
         current_output_ports = temp_out.get_ports()
         temp_out.close_port() if hasattr(temp_out, 'close_port') else None
@@ -1387,64 +1599,76 @@ class SynthesiaClone:
         
         current_lighting_ports = current_output_ports.copy()
         
-        if saved_settings and self.settings_manager.validate_device_settings(
-            saved_settings, current_output_ports, current_input_ports, current_lighting_ports
-        ):
-            print("Используются сохранённые настройки MIDI устройств")
-            selection = {
-                'outputs': saved_settings.get('selected_outputs', []),
-                'inputs': saved_settings.get('selected_inputs', []),
-                'lighting': saved_settings.get('selected_lighting', -1)
-            }
-            self.init_midi_from_selection(selection)
-        else:
-            print("Требуется настройка MIDI устройств")
-            self.show_device_menu()
-    
-    def show_device_menu(self):
-        """Показать меню выбора MIDI устройств"""
-        self.device_menu = MIDIDeviceMenu(self.screen, self.font, self.small_font)
-        self.device_menu.open()
+        # Пытаемся найти устройства по именам
+        for device_info in saved_settings.get('selected_output_devices', []):
+          device_name = device_info.get('name')
+          for idx, port_name in enumerate(current_output_ports):
+            if port_name == device_name:
+              preselected_outputs.append(idx)
+              break
         
-        clock = pygame.time.Clock()
-        while self.device_menu.active:
-            clock.tick(60)
-            
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    pygame.quit()
-                    sys.exit()
-                
-                self.device_menu.handle_event(event)
-            
-            self.screen.fill(self.colors['background'])
-            self.device_menu.draw()
-            pygame.display.flip()
+        for device_info in saved_settings.get('selected_input_devices', []):
+          device_name = device_info.get('name')
+          for idx, port_name in enumerate(current_input_ports):
+            if port_name == device_name:
+              preselected_inputs.append(idx)
+              break
         
-        if self.device_menu.result:
-            self.init_midi_from_selection(self.device_menu.result)
+        saved_lighting = saved_settings.get('selected_lighting_device')
+        if saved_lighting:
+          device_name = saved_lighting.get('name')
+          if device_name:
+            for idx, port_name in enumerate(current_lighting_ports):
+              if port_name == device_name:
+                preselected_lighting = idx
+                break
+      
+      self.device_menu = MIDIDeviceMenu(
+        self.screen, self.font, self.small_font,
+        preselected_outputs=preselected_outputs,
+        preselected_inputs=preselected_inputs,
+        preselected_lighting=preselected_lighting
+      )
+      self.device_menu.open()
+      
+      clock = pygame.time.Clock()
+      while self.device_menu.active:
+        clock.tick(60)
+        
+        for event in pygame.event.get():
+          if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+          
+          self.device_menu.handle_event(event)
+        
+        self.screen.fill(self.colors['background'])
+        self.device_menu.draw()
+        pygame.display.flip()
+      
+      if self.device_menu.result:
+        self.init_midi_from_selection(self.device_menu.result)
+        
+        temp_out = rtmidi.MidiOut()
+        output_ports = temp_out.get_ports()
+        temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+        
+        temp_in = rtmidi.MidiIn()
+        input_ports = temp_in.get_ports()
+        temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+        
+        lighting_ports = output_ports.copy()
+        
+        self.settings_manager.save_device_settings(
+          output_ports, input_ports, lighting_ports,
+          set(self.device_menu.result['outputs']),
+          set(self.device_menu.result['inputs']),
+          self.device_menu.result['lighting']
+        )
+      else:
+        print("MIDI устройства не выбраны")
             
-            temp_out = rtmidi.MidiOut()
-            output_ports = temp_out.get_ports()
-            temp_out.close_port() if hasattr(temp_out, 'close_port') else None
-            
-            temp_in = rtmidi.MidiIn()
-            input_ports = temp_in.get_ports()
-            temp_in.close_port() if hasattr(temp_in, 'close_port') else None
-            
-            lighting_ports = output_ports.copy()
-            
-            self.settings_manager.save_device_settings(
-                output_ports, input_ports, lighting_ports,
-                set(self.device_menu.result['outputs']),
-                set(self.device_menu.result['inputs']),
-                self.device_menu.result['lighting']
-            )
-        else:
-            print("MIDI устройства не выбраны")
-    
     def init_midi_from_selection(self, selection: dict):
-        """Инициализация MIDI из выбора пользователя"""
         try:
             for idx in selection['outputs']:
                 midi_out = rtmidi.MidiOut()
@@ -1703,6 +1927,16 @@ class SynthesiaClone:
             tempo = 500000
             ticks_per_beat = self.midi_file.ticks_per_beat
             
+            default_colors = [
+                (100, 255, 100), (100, 200, 255), (255, 200, 100), (255, 100, 255),
+                (255, 255, 100), (150, 255, 150), (150, 150, 255), (255, 150, 150),
+                (200, 100, 255), (100, 255, 200), (255, 150, 100), (200, 255, 100),
+                (100, 150, 255), (255, 100, 150), (150, 255, 255), (255, 200, 200),
+            ]
+            
+            # НОВОЕ 2: Загружаем сохранённые цвета
+            saved_colors = self.settings_manager.load_channel_colors()
+            
             for track_idx, track in enumerate(self.midi_file.tracks):
                 current_time = 0.0
                 active_notes_dict: Dict[tuple, tuple] = {}
@@ -1716,11 +1950,17 @@ class SynthesiaClone:
                     elif msg.type == 'program_change':
                         if msg.channel not in self.channel_settings:
                             self.channel_settings[msg.channel] = ChannelSettings()
+                            # Используем сохранённый цвет или дефолтный
+                            if saved_colors and msg.channel in saved_colors:
+                                self.channel_settings[msg.channel].color = saved_colors[msg.channel]
+                            else:
+                                self.channel_settings[msg.channel].color = default_colors[msg.channel % len(default_colors)]
                         self.channel_settings[msg.channel].program = msg.program
                     
                     elif msg.type == 'note_on' and msg.velocity > 0:
                         key = (msg.note, msg.channel)
-                        active_notes_dict[key] = (current_time, msg.velocity)
+                        # НОВОЕ 1: Добавляем отступ к времени начала
+                        active_notes_dict[key] = (current_time + self.playback_offset, msg.velocity)
                     
                     elif msg.type == 'note_off' or \
                          (msg.type == 'note_on' and msg.velocity == 0):
@@ -1730,7 +1970,8 @@ class SynthesiaClone:
                             note = Note(
                                 pitch=msg.note,
                                 start_time=start_time,
-                                end_time=current_time,
+                                # НОВОЕ 1: Добавляем отступ к времени окончания
+                                end_time=current_time + self.playback_offset,
                                 velocity=velocity,
                                 channel=msg.channel
                             )
@@ -1747,16 +1988,21 @@ class SynthesiaClone:
             for channel in channels_used:
                 if channel not in self.channel_settings:
                     self.channel_settings[channel] = ChannelSettings()
+                    # Используем сохранённый цвет или дефолтный
+                    if saved_colors and channel in saved_colors:
+                        self.channel_settings[channel].color = saved_colors[channel]
+                    else:
+                        self.channel_settings[channel].color = default_colors[channel % len(default_colors)]
             
             print(f"Загружено {len(self.notes)} нот")
-            print(f"Длительность: {self.total_time:.2f} секунд")
+            print(f"Длительность: {self.total_time:.2f} секунд (с отступом {self.playback_offset}s)")
             print(f"Используемые каналы: {sorted(channels_used)}")
             
             # Отправляем program change для всех каналов
             self.setup_channel_programs()
             
             self.channel_menu = ChannelMenu(self.screen, self.font, self.small_font, 
-                                           self.channel_settings, self.channel_colors)
+                                           self.channel_settings)
             self.lighting_menu = LightingMenu(self.screen, self.font, self.small_font,
                                              self.lighting_settings)
             
@@ -1994,13 +2240,28 @@ class SynthesiaClone:
     def draw_keyboard(self):
         visible_min, visible_max = self.visible_notes_range
         
+        note_colors = {}
+        for pitch, note_list in self.active_notes.items():
+            for note in note_list:
+                settings = self.channel_settings.get(note.channel)
+                if settings:
+                    note_colors[pitch] = settings.color
+                    break
+        
         for note in range(visible_min, visible_max + 1):
             note_in_octave = note % 12
             if note_in_octave not in [1, 3, 6, 8, 10]:
                 x, width, height, _ = self.get_key_position(note)
                 
-                is_pressed = (note in self.active_notes or note in self.pressed_keys)
-                color = self.colors['white_key_pressed'] if is_pressed else self.colors['white_key']
+                is_pressed_by_user = note in self.pressed_keys
+                is_active = note in self.active_notes
+                
+                if is_active and note in note_colors:
+                    color = note_colors[note]
+                elif is_pressed_by_user:
+                    color = self.colors['white_key_pressed']
+                else:
+                    color = self.colors['white_key']
                 
                 pygame.draw.rect(self.screen, color, (x, self.keyboard_y, width, height))
                 pygame.draw.rect(self.screen, (0, 0, 0), (x, self.keyboard_y, width, height), 2)
@@ -2010,8 +2271,15 @@ class SynthesiaClone:
             if note_in_octave in [1, 3, 6, 8, 10]:
                 x, width, height, _ = self.get_key_position(note)
                 
-                is_pressed = (note in self.active_notes or note in self.pressed_keys)
-                color = self.colors['black_key_pressed'] if is_pressed else self.colors['black_key']
+                is_pressed_by_user = note in self.pressed_keys
+                is_active = note in self.active_notes
+                
+                if is_active and note in note_colors:
+                    color = note_colors[note]
+                elif is_pressed_by_user:
+                    color = self.colors['black_key_pressed']
+                else:
+                    color = self.colors['black_key']
                 
                 pygame.draw.rect(self.screen, color, (x, self.keyboard_y, width, height))
     
@@ -2029,7 +2297,7 @@ class SynthesiaClone:
         elif note.played or note.y_start_position > self.play_line_y:
             return self.colors['note_played']
         else:
-            return self.channel_colors[note.channel % len(self.channel_colors)]
+            return settings.color if settings else (100, 255, 100)
     
     def draw_notes(self):
         visible_start_time = self.current_time - self.lookbehind_time
@@ -2211,7 +2479,7 @@ class SynthesiaClone:
                     if not self.file_menu.active and self.file_menu.selected_file:
                         self.load_midi(self.file_menu.selected_file)
                     continue
-                
+
                 if self.device_menu and self.device_menu.handle_event(event):
                     if not self.device_menu.active and self.device_menu.result:
                         for midi_out in self.midi_out_ports:
@@ -2227,6 +2495,7 @@ class SynthesiaClone:
                         
                         self.init_midi_from_selection(self.device_menu.result)
                         
+                        # Получаем текущие списки устройств
                         temp_out = rtmidi.MidiOut()
                         output_ports = temp_out.get_ports()
                         temp_out.close_port() if hasattr(temp_out, 'close_port') else None
@@ -2237,6 +2506,7 @@ class SynthesiaClone:
                         
                         lighting_ports = output_ports.copy()
                         
+                        # Сохраняем с именами устройств
                         self.settings_manager.save_device_settings(
                             output_ports, input_ports, lighting_ports,
                             set(self.device_menu.result['outputs']),
@@ -2252,6 +2522,10 @@ class SynthesiaClone:
                 
                 if self.channel_menu and self.channel_menu.handle_event(event):
                     if not self.channel_menu.active:
+                        # НОВОЕ 2: Сохраняем цвета каналов
+                        channel_colors = {ch: settings.color for ch, settings in self.channel_settings.items()}
+                        self.settings_manager.save_channel_colors(channel_colors)
+                        
                         self.calculate_keyboard_layout()
                         self.learning_channels = set(ch for ch, settings in self.channel_settings.items() 
                                                      if settings.learning)
@@ -2292,8 +2566,9 @@ class SynthesiaClone:
                             self.lighting_menu.open()
                     
                     elif event.key == pygame.K_d:
-                        if self.device_menu:
-                            self.device_menu.open()
+                        #if self.device_menu:
+                            self.show_device_menu()
+                            #self.device_menu.open()
                     
                     elif event.key == pygame.K_o:
                         if not self.file_menu:
