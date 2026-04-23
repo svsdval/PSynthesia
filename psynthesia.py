@@ -20,6 +20,7 @@ class Note:
     y_end_position: float = 0.0
     active: bool = False
     played: bool = False
+    triggered: bool = False  # Новое поле для отслеживания срабатывания в режиме обучения
 
 @dataclass
 class ChannelSettings:
@@ -571,6 +572,9 @@ class SynthesiaClone:
         self.lookahead_time = 5.0
         self.lookbehind_time = 2.0
         
+        # НОВОЕ: Минимальный зазор между нотами (в секундах)
+        self.note_gap = 0.02
+        
         self.midi_out_ports: List[rtmidi.MidiOut] = []
         self.midi_in_ports: List[rtmidi.MidiIn] = []
         self.midi_lighting_port: Optional[rtmidi.MidiOut] = None
@@ -788,14 +792,16 @@ class SynthesiaClone:
             
             # Note On
             if status >= 0x90 and status <= 0x9F and velocity > 0:
+                # ИСПРАВЛЕНИЕ 2: Проверяем, не была ли нота уже нажата
+                was_pressed = note in self.pressed_keys
                 self.pressed_keys.add(note)
                 
                 # Если нота ожидается - гасим подсветку
                 if note in self.waiting_notes:
                     self.send_lighting_note_off(note)
                 
-                # Не дублируем звук для ожидаемых нот
-                if not (self.learning_mode and note in self.waiting_notes):
+                # Не дублируем звук для ожидаемых нот И не отправляем повторно, если уже нажата
+                if not (self.learning_mode and note in self.waiting_notes) and not was_pressed:
                     for midi_out in self.midi_out_ports:
                         midi_out.send_message([status, note, velocity])
                     
@@ -888,6 +894,34 @@ class SynthesiaClone:
             self.lighting_menu.screen = self.screen
             self.lighting_menu.setup_ui()
     
+    # ИСПРАВЛЕНИЕ 1: Добавление зазоров между нотами
+    def add_note_gaps(self):
+        """Добавить зазоры между последовательными нотами одного pitch"""
+        notes_by_pitch = defaultdict(list)
+        
+        # Группируем ноты по pitch
+        for note in self.notes:
+            notes_by_pitch[note.pitch].append(note)
+        
+        # Сортируем и добавляем зазоры
+        for pitch, pitch_notes in notes_by_pitch.items():
+            pitch_notes.sort(key=lambda n: n.start_time)
+            
+            for i in range(len(pitch_notes) - 1):
+                current_note = pitch_notes[i]
+                next_note = pitch_notes[i + 1]
+                
+                # Если следующая нота начинается сразу после окончания текущей
+                if abs(next_note.start_time - current_note.end_time) < 0.001:
+                    # Уменьшаем длительность текущей ноты на половину зазора
+                    current_note.end_time -= self.note_gap / 2
+                    # Сдвигаем начало следующей ноты на половину зазора
+                    next_note.start_time += self.note_gap / 2
+                    
+                    # Проверяем, что нота не стала слишком короткой
+                    if current_note.end_time <= current_note.start_time:
+                        current_note.end_time = current_note.start_time + 0.01
+    
     def load_midi(self, filename: str):
         try:
             print(f"\nЗагрузка MIDI файла: {filename}")
@@ -935,6 +969,10 @@ class SynthesiaClone:
                             del active_notes_dict[key]
             
             self.notes.sort(key=lambda n: n.start_time)
+            
+            # ИСПРАВЛЕНИЕ 1: Добавляем зазоры между нотами
+            self.add_note_gaps()
+            
             self.total_time = max(n.end_time for n in self.notes) if self.notes else 0
             
             channels_used = set(n.channel for n in self.notes)
@@ -981,6 +1019,7 @@ class SynthesiaClone:
         for note in self.notes:
             note.active = False
             note.played = False
+            note.triggered = False  # ИСПРАВЛЕНИЕ 2: Сброс флага triggered
         
         self.note_index = 0
         for i, note in enumerate(self.notes):
@@ -1032,6 +1071,7 @@ class SynthesiaClone:
         for note in self.notes:
             note.active = False
             note.played = False
+            note.triggered = False  # ИСПРАВЛЕНИЕ 2: Сброс флага triggered
         
         print("Воспроизведение остановлено")
     
@@ -1057,18 +1097,26 @@ class SynthesiaClone:
                     
                     self.send_lighting_note_on(note_pitch, note_channel)
             
-            # Проверяем нажатие
-            if self.waiting_notes.issubset(self.pressed_keys):
-                for note_pitch in list(self.waiting_notes):
+            # ИСПРАВЛЕНИЕ 2: Проверяем нажатие с учётом флага triggered
+            waiting_notes_triggered = set()
+            for note_pitch in self.waiting_notes:
+                if note_pitch in self.pressed_keys:
+                    # Ищем ноты, которые ещё не сработали
                     if note_pitch in self.active_notes:
                         for note in self.active_notes[note_pitch]:
-                            settings = self.channel_settings.get(note.channel)
-                            if not note.played and settings and settings.playback:
-                                self.send_midi_message([0x90 + note.channel, note.pitch, note.velocity])
-                                note.played = True
-                
-                self.waiting_notes.clear()
-            else:
+                            if not note.triggered:
+                                settings = self.channel_settings.get(note.channel)
+                                if not note.played and settings and settings.playback:
+                                    self.send_midi_message([0x90 + note.channel, note.pitch, note.velocity])
+                                    note.played = True
+                                    note.triggered = True
+                                waiting_notes_triggered.add(note_pitch)
+            
+            # Убираем сработавшие ноты из waiting_notes
+            self.waiting_notes -= waiting_notes_triggered
+            
+            # Если остались ожидаемые ноты - останавливаем время
+            if self.waiting_notes:
                 return
         
         self.current_time += dt
@@ -1145,6 +1193,9 @@ class SynthesiaClone:
             self.active_notes[pitch].remove(note)
             if not self.active_notes[pitch]:
                 del self.active_notes[pitch]
+            
+            # ИСПРАВЛЕНИЕ 2: Сбрасываем флаг triggered при остановке ноты
+            note.triggered = False
         
         if self.notes and self.current_time > self.total_time:
             print("Композиция завершена")
@@ -1185,6 +1236,7 @@ class SynthesiaClone:
     def draw_keyboard(self):
         visible_min, visible_max = self.visible_notes_range
         
+        # Сначала рисуем белые клавиши
         for note in range(visible_min, visible_max + 1):
             note_in_octave = note % 12
             if note_in_octave not in [1, 3, 6, 8, 10]:
@@ -1196,6 +1248,7 @@ class SynthesiaClone:
                 pygame.draw.rect(self.screen, color, (x, self.keyboard_y, width, height))
                 pygame.draw.rect(self.screen, (0, 0, 0), (x, self.keyboard_y, width, height), 2)
         
+        # ИСПРАВЛЕНИЕ 3: Потом рисуем чёрные клавиши (поверх белых)
         for note in range(visible_min, visible_max + 1):
             note_in_octave = note % 12
             if note_in_octave in [1, 3, 6, 8, 10]:
@@ -1229,8 +1282,11 @@ class SynthesiaClone:
         
         max_y_for_notes = self.progress_bar_height + 2 * self.progress_bar_margin
         
-        regular_notes = []
-        learning_notes = []
+        # ИСПРАВЛЕНИЕ 3: Разделяем ноты на белые и чёрные
+        white_notes = []
+        black_notes = []
+        learning_white_notes = []
+        learning_black_notes = []
         
         for note in self.notes:
             settings = self.channel_settings.get(note.channel)
@@ -1246,15 +1302,34 @@ class SynthesiaClone:
             if note.y_end_position > self.height or note.y_start_position < max_y_for_notes:
                 continue
             
+            note_in_octave = note.pitch % 12
+            is_black = note_in_octave in [1, 3, 6, 8, 10]
+            
             if settings and settings.learning:
-                learning_notes.append(note)
+                if is_black:
+                    learning_black_notes.append(note)
+                else:
+                    learning_white_notes.append(note)
             else:
-                regular_notes.append(note)
+                if is_black:
+                    black_notes.append(note)
+                else:
+                    white_notes.append(note)
         
-        for note in regular_notes:
+        # Сначала рисуем белые обычные ноты
+        for note in white_notes:
             self._draw_single_note(note, max_y_for_notes)
         
-        for note in learning_notes:
+        # Потом чёрные обычные ноты
+        for note in black_notes:
+            self._draw_single_note(note, max_y_for_notes)
+        
+        # Затем белые ноты обучения
+        for note in learning_white_notes:
+            self._draw_single_note(note, max_y_for_notes)
+        
+        # И наконец чёрные ноты обучения (они всегда сверху)
+        for note in learning_black_notes:
             self._draw_single_note(note, max_y_for_notes)
     
     def _draw_single_note(self, note: Note, max_y_for_notes: float):
