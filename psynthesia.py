@@ -20,7 +20,7 @@ class Note:
     y_end_position: float = 0.0
     active: bool = False
     played: bool = False
-    triggered: bool = False  # Новое поле для отслеживания срабатывания в режиме обучения
+    triggered: bool = False
 
 @dataclass
 class ChannelSettings:
@@ -149,6 +149,327 @@ class NumberInput:
         
         return False
 
+class MIDIDeviceMenu:
+    """Меню выбора MIDI устройств"""
+    def __init__(self, screen, font, small_font):
+        self.screen = screen
+        self.font = font
+        self.small_font = small_font
+        self.active = False
+        
+        self.menu_rect = None
+        self.content_rect = None
+        self.scroll_offset = 0
+        self.max_scroll = 0
+        
+        # Списки устройств
+        self.output_ports = []
+        self.input_ports = []
+        self.lighting_ports = []
+        
+        # Выбранные устройства
+        self.selected_outputs = set()
+        self.selected_inputs = set()
+        self.selected_lighting = -1
+        
+        # Чекбоксы
+        self.output_checkboxes = []
+        self.input_checkboxes = []
+        self.lighting_checkboxes = []
+        
+        # Кнопки
+        self.close_button = None
+        self.apply_button = None
+        
+        self.result = None  # Результат выбора
+        
+        self.scan_devices()
+        self.setup_ui()
+    
+    def scan_devices(self):
+        """Сканирование доступных MIDI устройств"""
+        # Сканируем выходы
+        temp_out = rtmidi.MidiOut()
+        self.output_ports = temp_out.get_ports()
+        temp_out.close_port() if hasattr(temp_out, 'close_port') else None
+        
+        # Сканируем входы
+        temp_in = rtmidi.MidiIn()
+        self.input_ports = temp_in.get_ports()
+        temp_in.close_port() if hasattr(temp_in, 'close_port') else None
+        
+        # Для подсветки используем те же выходы
+        self.lighting_ports = self.output_ports.copy()
+    
+    def setup_ui(self):
+        """Настройка UI элементов"""
+        width, height = self.screen.get_size()
+        menu_width = min(900, width - 100)
+        menu_height = min(700, height - 100)
+        menu_x = (width - menu_width) // 2
+        menu_y = (height - menu_height) // 2
+        
+        self.menu_rect = pygame.Rect(menu_x, menu_y, menu_width, menu_height)
+        
+        # Кнопки
+        button_y = menu_height - 60
+        self.apply_button = Button(
+            20, button_y, 150, 40, "Apply", self.font,
+            color=(50, 150, 50), hover_color=(70, 200, 70)
+        )
+        
+        self.close_button = Button(
+            menu_width - 170, button_y, 150, 40, "Cancel", self.font,
+            color=(150, 50, 50), hover_color=(200, 70, 70)
+        )
+        
+        # Область контента
+        self.content_rect = pygame.Rect(0, 60, menu_width, menu_height - 130)
+        
+        # Создаём чекбоксы
+        self.create_checkboxes()
+    
+    def create_checkboxes(self):
+        """Создание чекбоксов для устройств"""
+        y = 20
+        checkbox_size = 20
+        
+        # Заголовок "MIDI Outputs"
+        y += 30
+        
+        self.output_checkboxes = []
+        for i, port in enumerate(self.output_ports):
+            # Укорачиваем имя если слишком длинное
+            display_name = port if len(port) < 60 else port[:57] + "..."
+            checkbox = Checkbox(20, y, checkbox_size, display_name, self.small_font,
+                              checked=(i in self.selected_outputs))
+            self.output_checkboxes.append(checkbox)
+            y += 35
+        
+        # Заголовок "MIDI Inputs"
+        y += 40
+        
+        self.input_checkboxes = []
+        for i, port in enumerate(self.input_ports):
+            display_name = port if len(port) < 60 else port[:57] + "..."
+            checkbox = Checkbox(20, y, checkbox_size, display_name, self.small_font,
+                              checked=(i in self.selected_inputs))
+            self.input_checkboxes.append(checkbox)
+            y += 35
+        
+        # Заголовок "Lighting Output"
+        y += 40
+        
+        self.lighting_checkboxes = []
+        for i, port in enumerate(self.lighting_ports):
+            display_name = port if len(port) < 60 else port[:57] + "..."
+            checkbox = Checkbox(20, y, checkbox_size, display_name, self.small_font,
+                              checked=(i == self.selected_lighting))
+            self.lighting_checkboxes.append(checkbox)
+            y += 35
+        
+        # Вычисляем максимальный скролл
+        content_height = y + 20
+        self.max_scroll = max(0, content_height - self.content_rect.height)
+    
+    def open(self):
+        """Открыть меню"""
+        self.active = True
+        self.result = None
+        self.scan_devices()
+        self.setup_ui()
+    
+    def close(self):
+        """Закрыть меню без применения"""
+        self.active = False
+        self.result = None
+    
+    def apply(self):
+        """Применить выбор и закрыть"""
+        # Собираем выбранные устройства
+        selected_out_indices = []
+        for i, checkbox in enumerate(self.output_checkboxes):
+            if checkbox.checked:
+                selected_out_indices.append(i)
+        
+        selected_in_indices = []
+        for i, checkbox in enumerate(self.input_checkboxes):
+            if checkbox.checked:
+                selected_in_indices.append(i)
+        
+        selected_light_index = -1
+        for i, checkbox in enumerate(self.lighting_checkboxes):
+            if checkbox.checked:
+                selected_light_index = i
+                break
+        
+        self.result = {
+            'outputs': selected_out_indices,
+            'inputs': selected_in_indices,
+            'lighting': selected_light_index
+        }
+        
+        self.active = False
+    
+    def handle_event(self, event):
+        """Обработка событий меню"""
+        if not self.active:
+            return False
+        
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.close()
+            return True
+        
+        # Скролл
+        if event.type == pygame.MOUSEWHEEL:
+            if self.menu_rect.collidepoint(pygame.mouse.get_pos()):
+                self.scroll_offset = max(0, min(self.max_scroll, 
+                                               self.scroll_offset - event.y * 30))
+                return True
+        
+        offset = (self.menu_rect.x, self.menu_rect.y)
+        
+        # Кнопки
+        if self.apply_button.handle_event(event, offset=offset):
+            self.apply()
+            return True
+        
+        if self.close_button.handle_event(event, offset=offset):
+            self.close()
+            return True
+        
+        # Чекбоксы (с учётом скролла)
+        content_offset = (self.menu_rect.x, 
+                         self.menu_rect.y + self.content_rect.y - self.scroll_offset)
+        
+        for i, checkbox in enumerate(self.output_checkboxes):
+            if checkbox.handle_event(event, offset=content_offset):
+                if checkbox.checked:
+                    self.selected_outputs.add(i)
+                else:
+                    self.selected_outputs.discard(i)
+                return True
+        
+        for i, checkbox in enumerate(self.input_checkboxes):
+            if checkbox.handle_event(event, offset=content_offset):
+                if checkbox.checked:
+                    self.selected_inputs.add(i)
+                else:
+                    self.selected_inputs.discard(i)
+                return True
+        
+        for i, checkbox in enumerate(self.lighting_checkboxes):
+            if checkbox.handle_event(event, offset=content_offset):
+                # Только один чекбокс для lighting
+                if checkbox.checked:
+                    for j, other_cb in enumerate(self.lighting_checkboxes):
+                        if j != i:
+                            other_cb.checked = False
+                    self.selected_lighting = i
+                else:
+                    self.selected_lighting = -1
+                return True
+        
+        # Блокируем события
+        if event.type in [pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, 
+                         pygame.MOUSEMOTION, pygame.KEYDOWN]:
+            return True
+        
+        return False
+    
+    def draw(self):
+        """Отрисовка меню"""
+        if not self.active:
+            return
+        
+        # Затемнённый фон
+        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 200))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Фон меню
+        pygame.draw.rect(self.screen, (30, 30, 40), self.menu_rect)
+        pygame.draw.rect(self.screen, (100, 100, 120), self.menu_rect, 3)
+        
+        # Заголовок
+        title = self.font.render("MIDI Device Settings", True, (255, 255, 255))
+        title_rect = title.get_rect(centerx=self.menu_rect.centerx, 
+                                    y=self.menu_rect.y + 15)
+        self.screen.blit(title, title_rect)
+        
+        # Создаём surface для контента
+        content_height = (len(self.output_checkboxes) + len(self.input_checkboxes) + 
+                         len(self.lighting_checkboxes)) * 35 + 150
+        content_surface = pygame.Surface((self.content_rect.width, content_height))
+        content_surface.fill((30, 30, 40))
+        
+        # Рисуем секции на content_surface
+        y = 20
+        
+        # MIDI Outputs
+        section_title = self.small_font.render("MIDI Outputs (Playback):", True, (150, 200, 255))
+        content_surface.blit(section_title, (20, y))
+        y += 30
+        
+        if not self.output_ports:
+            no_devices = self.small_font.render("No output devices found", True, (150, 150, 150))
+            content_surface.blit(no_devices, (40, y))
+            y += 30
+        else:
+            for checkbox in self.output_checkboxes:
+                checkbox.draw(content_surface)
+                y += 35
+        
+        # MIDI Inputs
+        y += 20
+        section_title = self.small_font.render("MIDI Inputs (Keyboard):", True, (150, 255, 150))
+        content_surface.blit(section_title, (20, y))
+        y += 30
+        
+        if not self.input_ports:
+            no_devices = self.small_font.render("No input devices found", True, (150, 150, 150))
+            content_surface.blit(no_devices, (40, y))
+            y += 30
+        else:
+            for checkbox in self.input_checkboxes:
+                checkbox.draw(content_surface)
+                y += 35
+        
+        # Lighting Output
+        y += 10
+        section_title = self.small_font.render("Lighting Output (Optional):", True, (255, 255, 150))
+        content_surface.blit(section_title, (20, y))
+        y += 30
+        
+        if not self.lighting_ports:
+            no_devices = self.small_font.render("No lighting devices found", True, (150, 150, 150))
+            content_surface.blit(no_devices, (40, y))
+        else:
+            for checkbox in self.lighting_checkboxes:
+                checkbox.draw(content_surface)
+                y += 35
+        
+        # Отображаем видимую область контента
+        visible_area = pygame.Rect(0, self.scroll_offset, 
+                                   self.content_rect.width, 
+                                   self.content_rect.height)
+        
+        self.screen.blit(content_surface, 
+                        (self.menu_rect.x + self.content_rect.x, 
+                         self.menu_rect.y + self.content_rect.y),
+                        visible_area)
+        
+        # Кнопки
+        self.apply_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
+        
+        # Подсказка
+        hint = self.small_font.render("Scroll with mouse wheel | ESC to cancel", 
+                                     True, (150, 150, 150))
+        hint_rect = hint.get_rect(centerx=self.menu_rect.centerx,
+                                 bottom=self.menu_rect.bottom - 10)
+        self.screen.blit(hint, hint_rect)
+
 class LightingMenu:
     """Меню настроек подсветки"""
     def __init__(self, screen, font, small_font, lighting_settings: LightingSettings):
@@ -178,31 +499,26 @@ class LightingMenu:
         self.menu_rect = pygame.Rect(menu_x, menu_y, menu_width, menu_height)
         self.content_offset = (self.menu_rect.x, self.menu_rect.y + 50)
         
-        # Кнопка закрытия
         self.close_button = Button(
             menu_width - 110, menu_height - 50,
             100, 40, "Close", self.font
         )
         
-        # Чекбокс включения подсветки (координаты относительно content)
         self.enabled_checkbox = Checkbox(
             20, 60, 20, "Enable Lighting", self.small_font,
             self.lighting_settings.enabled
         )
         
-        # Чекбокс использования всех каналов
         self.all_channels_checkbox = Checkbox(
             20, 100, 20, "Use All Channels", self.small_font,
             self.lighting_settings.use_all_channels
         )
         
-        # Поле ввода канала
         self.channel_input = NumberInput(
             20, 140, 80, 30, self.small_font,
             min_val=0, max_val=15, default=self.lighting_settings.channel
         )
         
-        # Поле ввода программы
         self.program_input = NumberInput(
             20, 200, 80, 30, self.small_font,
             min_val=0, max_val=127, default=self.lighting_settings.program
@@ -232,12 +548,10 @@ class LightingMenu:
         
         offset = (self.menu_rect.x, self.menu_rect.y)
         
-        # Кнопка закрытия
         if self.close_button.handle_event(event, offset=offset):
             self.close()
             return True
         
-        # Чекбоксы и поля ввода (смещение от верхнего левого угла меню)
         if self.enabled_checkbox.handle_event(event, offset=self.content_offset):
             return True
         if self.all_channels_checkbox.handle_event(event, offset=self.content_offset):
@@ -270,11 +584,9 @@ class LightingMenu:
                                     y=self.menu_rect.y + 15)
         self.screen.blit(title, title_rect)
         
-        # Создаем surface для контента
         content_surface = pygame.Surface((self.menu_rect.width, self.menu_rect.height - 100))
         content_surface.fill((40, 40, 50))
         
-        # Рисуем элементы на content_surface
         self.enabled_checkbox.draw(content_surface)
         self.all_channels_checkbox.draw(content_surface)
         
@@ -299,11 +611,9 @@ class LightingMenu:
             )
             content_surface.blit(hint, (20, 260))
         
-        # Отрисовываем content_surface
         self.screen.blit(content_surface, 
                         (self.menu_rect.x, self.menu_rect.y + 50))
         
-        # Кнопка закрытия
         self.close_button.draw(self.screen, offset=(self.menu_rect.x, self.menu_rect.y))
 
 class ChannelMenu:
@@ -555,7 +865,7 @@ class SynthesiaClone:
         self.channel_settings: Dict[int, ChannelSettings] = {}
         
         self.lighting_settings = LightingSettings()
-        self.lit_notes: Dict[int, int] = {}  # note_pitch -> channel (для корректного note off)
+        self.lit_notes: Dict[int, int] = {}
         
         self.playing = False
         self.paused = False
@@ -572,7 +882,6 @@ class SynthesiaClone:
         self.lookahead_time = 5.0
         self.lookbehind_time = 2.0
         
-        # НОВОЕ: Минимальный зазор между нотами (в секундах)
         self.note_gap = 0.02
         
         self.midi_out_ports: List[rtmidi.MidiOut] = []
@@ -612,107 +921,75 @@ class SynthesiaClone:
         
         self.channel_menu = None
         self.lighting_menu = None
+        self.device_menu = None  # Новое меню
         
-        self.init_midi()
+        # Сначала показываем меню выбора устройств
+        self.show_device_menu()
+        
         self.calculate_keyboard_layout()
     
-    def select_multiple_midi_devices(self, device_type: str, midi_interface_class) -> List[int]:
-        temp_interface = midi_interface_class()
-        ports = temp_interface.get_ports()
-        temp_interface.close_port() if hasattr(temp_interface, 'close_port') else None
+    def show_device_menu(self):
+        """Показать меню выбора MIDI устройств"""
+        self.device_menu = MIDIDeviceMenu(self.screen, self.font, self.small_font)
+        self.device_menu.open()
         
-        if not ports:
-            print(f"\nНет доступных {device_type} устройств!")
-            return []
+        # Ждём выбора устройств
+        clock = pygame.time.Clock()
+        while self.device_menu.active:
+            clock.tick(60)
+            
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+                
+                self.device_menu.handle_event(event)
+            
+            self.screen.fill(self.colors['background'])
+            self.device_menu.draw()
+            pygame.display.flip()
         
-        print(f"\n{'='*60}")
-        print(f"Доступные {device_type} устройства:")
-        print(f"{'='*60}")
-        for i, port in enumerate(ports):
-            print(f"{i}: {port}")
-        print(f"\nВведите номера устройств через запятую (например: 0,2)")
-        print(f"Или нажмите Enter для пропуска")
-        
-        try:
-            choice = input(f"\nВыберите {device_type} устройства: ").strip()
-            if not choice:
-                return []
-            
-            selected = [int(x.strip()) for x in choice.split(',')]
-            valid_selected = [s for s in selected if 0 <= s < len(ports)]
-            
-            return valid_selected
-            
-        except (ValueError, KeyboardInterrupt):
-            print("\nОтмена выбора.")
-            return []
+        # Применяем выбор
+        if self.device_menu.result:
+            self.init_midi_from_selection(self.device_menu.result)
+        else:
+            print("MIDI устройства не выбраны")
     
-    def select_single_midi_device(self, device_type: str, midi_interface_class) -> int:
-        temp_interface = midi_interface_class()
-        ports = temp_interface.get_ports()
-        temp_interface.close_port() if hasattr(temp_interface, 'close_port') else None
-        
-        if not ports:
-            print(f"\nНет доступных {device_type} устройств!")
-            return -1
-        
-        print(f"\n{'='*60}")
-        print(f"Доступные {device_type} устройства:")
-        print(f"{'='*60}")
-        for i, port in enumerate(ports):
-            print(f"{i}: {port}")
-        print(f"{len(ports)}: Пропустить")
-        
+    def init_midi_from_selection(self, selection: dict):
+        """Инициализация MIDI из выбора пользователя"""
         try:
-            choice = input(f"\nВыберите {device_type} устройство (0-{len(ports)}): ").strip()
-            if not choice:
-                return -1
-            
-            choice_num = int(choice)
-            if 0 <= choice_num < len(ports):
-                return choice_num
-            
-            return -1
-            
-        except (ValueError, KeyboardInterrupt):
-            print("\nОтмена выбора.")
-            return -1
-    
-    def init_midi(self):
-        try:
-            output_choices = self.select_multiple_midi_devices("MIDI OUTPUT", rtmidi.MidiOut)
-            
-            for choice in output_choices:
+            # Инициализация выходов
+            for idx in selection['outputs']:
                 midi_out = rtmidi.MidiOut()
-                midi_out.open_port(choice)
-                self.midi_out_ports.append(midi_out)
-                print(f"Открыт MIDI выход: {midi_out.get_ports()[choice]}")
+                ports = midi_out.get_ports()
+                if idx < len(ports):
+                    midi_out.open_port(idx)
+                    self.midi_out_ports.append(midi_out)
+                    print(f"Открыт MIDI выход: {ports[idx]}")
+            
+            # Инициализация входов
+            for idx in selection['inputs']:
+                midi_in = rtmidi.MidiIn()
+                ports = midi_in.get_ports()
+                if idx < len(ports):
+                    midi_in.open_port(idx)
+                    midi_in.set_callback(self.midi_input_callback)
+                    midi_in.ignore_types(False, False, False)
+                    self.midi_in_ports.append(midi_in)
+                    print(f"Открыт MIDI вход: {ports[idx]}")
+            
+            # Инициализация подсветки
+            lighting_idx = selection['lighting']
+            if lighting_idx >= 0:
+                self.midi_lighting_port = rtmidi.MidiOut()
+                ports = rtmidi.MidiOut().get_ports()
+                if lighting_idx < len(ports):
+                    self.midi_lighting_port.open_port(lighting_idx)
+                    print(f"Открыт MIDI выход подсветки: {ports[lighting_idx]}")
+                    self.lighting_settings.enabled = True
             
             if not self.midi_out_ports:
                 print("MIDI выходы не выбраны")
-            
-            print("\n--- Устройство подсветки ---")
-            lighting_choice = self.select_single_midi_device("MIDI LIGHTING OUTPUT", rtmidi.MidiOut)
-            
-            if lighting_choice >= 0:
-                self.midi_lighting_port = rtmidi.MidiOut()
-                self.midi_lighting_port.open_port(lighting_choice)
-                ports = rtmidi.MidiOut().get_ports()
-                print(f"Открыт MIDI выход подсветки: {ports[lighting_choice]}")
-                self.lighting_settings.enabled = True
-            else:
-                print("Устройство подсветки не выбрано")
-            
-            input_choices = self.select_multiple_midi_devices("MIDI INPUT", rtmidi.MidiIn)
-            
-            for choice in input_choices:
-                midi_in = rtmidi.MidiIn()
-                midi_in.open_port(choice)
-                midi_in.set_callback(self.midi_input_callback)
-                midi_in.ignore_types(False, False, False)
-                self.midi_in_ports.append(midi_in)
-                print(f"Открыт MIDI вход: {midi_in.get_ports()[choice]}")
-            
             if not self.midi_in_ports:
                 print("MIDI входы не выбраны")
                 
@@ -724,7 +1001,6 @@ class SynthesiaClone:
         if not self.midi_lighting_port or not self.lighting_settings.enabled:
             return
         
-        # Сначала отправим note off если нота уже горит
         if note_pitch in self.lit_notes:
             old_channel = self.lit_notes[note_pitch]
             if self.lighting_settings.use_all_channels:
@@ -732,7 +1008,6 @@ class SynthesiaClone:
             else:
                 self.midi_lighting_port.send_message([0x80 + self.lighting_settings.channel, note_pitch, 0])
         
-        # Отправляем note on
         if self.lighting_settings.use_all_channels:
             self.midi_lighting_port.send_message([0x90 + channel, note_pitch, 1])
         else:
@@ -790,22 +1065,17 @@ class SynthesiaClone:
             note = message[1]
             velocity = message[2]
             
-            # Note On
             if status >= 0x90 and status <= 0x9F and velocity > 0:
-                # ИСПРАВЛЕНИЕ 2: Проверяем, не была ли нота уже нажата
                 was_pressed = note in self.pressed_keys
                 self.pressed_keys.add(note)
                 
-                # Если нота ожидается - гасим подсветку
                 if note in self.waiting_notes:
                     self.send_lighting_note_off(note)
                 
-                # Не дублируем звук для ожидаемых нот И не отправляем повторно, если уже нажата
                 if not (self.learning_mode and note in self.waiting_notes) and not was_pressed:
                     for midi_out in self.midi_out_ports:
                         midi_out.send_message([status, note, velocity])
                     
-            # Note Off
             elif (status >= 0x80 and status <= 0x8F) or \
                  (status >= 0x90 and status <= 0x9F and velocity == 0):
                 self.pressed_keys.discard(note)
@@ -872,6 +1142,8 @@ class SynthesiaClone:
             self.channel_menu.setup_ui()
         if self.lighting_menu:
             self.lighting_menu.setup_ui()
+        if self.device_menu:
+            self.device_menu.setup_ui()
     
     def toggle_fullscreen(self):
         self.fullscreen = not self.fullscreen
@@ -893,17 +1165,17 @@ class SynthesiaClone:
         if self.lighting_menu:
             self.lighting_menu.screen = self.screen
             self.lighting_menu.setup_ui()
+        if self.device_menu:
+            self.device_menu.screen = self.screen
+            self.device_menu.setup_ui()
     
-    # ИСПРАВЛЕНИЕ 1: Добавление зазоров между нотами
     def add_note_gaps(self):
         """Добавить зазоры между последовательными нотами одного pitch"""
         notes_by_pitch = defaultdict(list)
         
-        # Группируем ноты по pitch
         for note in self.notes:
             notes_by_pitch[note.pitch].append(note)
         
-        # Сортируем и добавляем зазоры
         for pitch, pitch_notes in notes_by_pitch.items():
             pitch_notes.sort(key=lambda n: n.start_time)
             
@@ -911,14 +1183,10 @@ class SynthesiaClone:
                 current_note = pitch_notes[i]
                 next_note = pitch_notes[i + 1]
                 
-                # Если следующая нота начинается сразу после окончания текущей
                 if abs(next_note.start_time - current_note.end_time) < 0.001:
-                    # Уменьшаем длительность текущей ноты на половину зазора
                     current_note.end_time -= self.note_gap / 2
-                    # Сдвигаем начало следующей ноты на половину зазора
                     next_note.start_time += self.note_gap / 2
                     
-                    # Проверяем, что нота не стала слишком короткой
                     if current_note.end_time <= current_note.start_time:
                         current_note.end_time = current_note.start_time + 0.01
     
@@ -970,7 +1238,6 @@ class SynthesiaClone:
             
             self.notes.sort(key=lambda n: n.start_time)
             
-            # ИСПРАВЛЕНИЕ 1: Добавляем зазоры между нотами
             self.add_note_gaps()
             
             self.total_time = max(n.end_time for n in self.notes) if self.notes else 0
@@ -1019,7 +1286,7 @@ class SynthesiaClone:
         for note in self.notes:
             note.active = False
             note.played = False
-            note.triggered = False  # ИСПРАВЛЕНИЕ 2: Сброс флага triggered
+            note.triggered = False
         
         self.note_index = 0
         for i, note in enumerate(self.notes):
@@ -1071,7 +1338,7 @@ class SynthesiaClone:
         for note in self.notes:
             note.active = False
             note.played = False
-            note.triggered = False  # ИСПРАВЛЕНИЕ 2: Сброс флага triggered
+            note.triggered = False
         
         print("Воспроизведение остановлено")
     
@@ -1084,9 +1351,7 @@ class SynthesiaClone:
         if not self.playing or self.paused:
             return
         
-        # Режим обучения
         if self.learning_mode and self.waiting_notes:
-            # Включаем подсветку для ожидаемых нот (только один раз)
             for note_pitch in self.waiting_notes:
                 if note_pitch not in self.lit_notes:
                     note_channel = 0
@@ -1097,11 +1362,9 @@ class SynthesiaClone:
                     
                     self.send_lighting_note_on(note_pitch, note_channel)
             
-            # ИСПРАВЛЕНИЕ 2: Проверяем нажатие с учётом флага triggered
             waiting_notes_triggered = set()
             for note_pitch in self.waiting_notes:
                 if note_pitch in self.pressed_keys:
-                    # Ищем ноты, которые ещё не сработали
                     if note_pitch in self.active_notes:
                         for note in self.active_notes[note_pitch]:
                             if not note.triggered:
@@ -1112,10 +1375,8 @@ class SynthesiaClone:
                                     note.triggered = True
                                 waiting_notes_triggered.add(note_pitch)
             
-            # Убираем сработавшие ноты из waiting_notes
             self.waiting_notes -= waiting_notes_triggered
             
-            # Если остались ожидаемые ноты - останавливаем время
             if self.waiting_notes:
                 return
         
@@ -1124,7 +1385,6 @@ class SynthesiaClone:
         if self.total_time > 0:
             self.progress_bar.set_progress(self.current_time / self.total_time)
         
-        # Обновление позиций нот
         visible_min, visible_max = self.visible_notes_range
         
         for note in self.notes:
@@ -1146,7 +1406,6 @@ class SynthesiaClone:
             note.y_start_position = self.play_line_y - (time_to_start * self.scroll_speed)
             note.y_end_position = self.play_line_y - (time_to_end * self.scroll_speed)
         
-        # Воспроизведение нот
         while self.note_index < len(self.notes):
             note = self.notes[self.note_index]
             
@@ -1161,14 +1420,12 @@ class SynthesiaClone:
                     self.note_index += 1
                     continue
                 
-                # Режим обучения
                 if settings and settings.learning:
                     self.waiting_notes.add(note.pitch)
                     if note.pitch not in self.active_notes:
                         self.active_notes[note.pitch] = []
                     self.active_notes[note.pitch].append(note)
                     note.active = True
-                # Обычное воспроизведение
                 elif settings and settings.playback:
                     self.play_note(note)
                     note.active = True
@@ -1177,7 +1434,6 @@ class SynthesiaClone:
             
             self.note_index += 1
         
-        # Остановка нот
         notes_to_stop = []
         for pitch, note_list in list(self.active_notes.items()):
             for note in note_list[:]:
@@ -1186,7 +1442,6 @@ class SynthesiaClone:
         
         for pitch, note in notes_to_stop:
             self.stop_note(note)
-            # Гасим подсветку только если нота не ожидается
             if pitch not in self.waiting_notes:
                 self.send_lighting_note_off(pitch)
             
@@ -1194,7 +1449,6 @@ class SynthesiaClone:
             if not self.active_notes[pitch]:
                 del self.active_notes[pitch]
             
-            # ИСПРАВЛЕНИЕ 2: Сбрасываем флаг triggered при остановке ноты
             note.triggered = False
         
         if self.notes and self.current_time > self.total_time:
@@ -1236,7 +1490,6 @@ class SynthesiaClone:
     def draw_keyboard(self):
         visible_min, visible_max = self.visible_notes_range
         
-        # Сначала рисуем белые клавиши
         for note in range(visible_min, visible_max + 1):
             note_in_octave = note % 12
             if note_in_octave not in [1, 3, 6, 8, 10]:
@@ -1248,7 +1501,6 @@ class SynthesiaClone:
                 pygame.draw.rect(self.screen, color, (x, self.keyboard_y, width, height))
                 pygame.draw.rect(self.screen, (0, 0, 0), (x, self.keyboard_y, width, height), 2)
         
-        # ИСПРАВЛЕНИЕ 3: Потом рисуем чёрные клавиши (поверх белых)
         for note in range(visible_min, visible_max + 1):
             note_in_octave = note % 12
             if note_in_octave in [1, 3, 6, 8, 10]:
@@ -1282,7 +1534,6 @@ class SynthesiaClone:
         
         max_y_for_notes = self.progress_bar_height + 2 * self.progress_bar_margin
         
-        # ИСПРАВЛЕНИЕ 3: Разделяем ноты на белые и чёрные
         white_notes = []
         black_notes = []
         learning_white_notes = []
@@ -1316,19 +1567,15 @@ class SynthesiaClone:
                 else:
                     white_notes.append(note)
         
-        # Сначала рисуем белые обычные ноты
         for note in white_notes:
             self._draw_single_note(note, max_y_for_notes)
         
-        # Потом чёрные обычные ноты
         for note in black_notes:
             self._draw_single_note(note, max_y_for_notes)
         
-        # Затем белые ноты обучения
         for note in learning_white_notes:
             self._draw_single_note(note, max_y_for_notes)
         
-        # И наконец чёрные ноты обучения (они всегда сверху)
         for note in learning_black_notes:
             self._draw_single_note(note, max_y_for_notes)
     
@@ -1391,8 +1638,9 @@ class SynthesiaClone:
             "S: Stop | R: Restart",
             "←→: Seek ±10s",
             "+/-: Speed",
-            "M: Menu",
+            "M: Channels",
             "L: Lighting",
+            "D: Devices",  # Новая клавиша
             "F: Fullscreen"
         ]
         
@@ -1420,6 +1668,8 @@ class SynthesiaClone:
         
         self.draw_ui()
         
+        if self.device_menu:
+            self.device_menu.draw()
         if self.channel_menu:
             self.channel_menu.draw()
         if self.lighting_menu:
@@ -1445,6 +1695,25 @@ class SynthesiaClone:
                 
                 if event.type == pygame.VIDEORESIZE:
                     self.resize_window(event.w, event.h)
+                    continue
+                
+                # Приоритет меню устройств
+                if self.device_menu and self.device_menu.handle_event(event):
+                    if not self.device_menu.active and self.device_menu.result:
+                        # Закрываем старые устройства
+                        for midi_out in self.midi_out_ports:
+                            midi_out.close_port()
+                        for midi_in in self.midi_in_ports:
+                            midi_in.close_port()
+                        if self.midi_lighting_port:
+                            self.midi_lighting_port.close_port()
+                        
+                        self.midi_out_ports = []
+                        self.midi_in_ports = []
+                        self.midi_lighting_port = None
+                        
+                        # Открываем новые
+                        self.init_midi_from_selection(self.device_menu.result)
                     continue
                 
                 if self.lighting_menu and self.lighting_menu.handle_event(event):
@@ -1493,6 +1762,10 @@ class SynthesiaClone:
                         if self.lighting_menu:
                             self.lighting_menu.open()
                     
+                    elif event.key == pygame.K_d:  # Новая клавиша для меню устройств
+                        if self.device_menu:
+                            self.device_menu.open()
+                    
                     elif event.key == pygame.K_LEFT:
                         self.seek_to_time(self.current_time - 10)
                     
@@ -1512,6 +1785,8 @@ class SynthesiaClone:
                     elif event.key == pygame.K_ESCAPE:
                         if self.fullscreen:
                             self.toggle_fullscreen()
+                        elif self.device_menu and self.device_menu.active:
+                            self.device_menu.close()
                         elif self.lighting_menu and self.lighting_menu.active:
                             self.lighting_menu.close()
                             self.setup_lighting_programs()
